@@ -2,6 +2,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 export type FluxTransaction = { id?: string; user_id: string; account_id?: string | null; category_id?: string | null; kind: 'income' | 'expense' | 'transfer'; description: string; amount_cents: number; occurred_on: string; source?: 'manual' | 'ofx' | 'csv' | 'email' | 'document'; external_key?: string | null; notes?: string | null };
 export type FluxAccount = { id?: string; user_id: string; name: string; institution?: string | null; account_type?: 'checking' | 'savings' | 'wallet' | 'cash' | 'other'; opening_balance_cents?: number; active?: boolean };
+export type FluxCategory = { id?: string; user_id: string; name: string; kind: 'income' | 'expense'; parent_id?: string | null; slug?: string | null; color?: string | null; is_system?: boolean; sort_order?: number };
 export type FluxDocument = { id?: string; user_id: string; source: 'upload' | 'gmail' | 'outlook'; file_name: string; mime_type?: string | null; sender?: string | null; subject?: string | null; received_at?: string | null; document_type?: 'bill' | 'invoice' | 'statement' | 'receipt' | 'proof' | 'unknown'; amount_cents?: number | null; due_on?: string | null; status?: 'pending' | 'review' | 'linked' | 'ignored' | 'error'; extracted_data?: Record<string, unknown> };
 
 const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
@@ -30,9 +31,9 @@ export async function listAccounts(userId: string) {
 export async function listCategories(userId: string) {
   if (!fluxSupabase) return [];
   const { data, error } = await fluxSupabase.from('flux_categories').select('*').eq('user_id', userId).order('name');
-  if (error) throw error; return data ?? [];
+  if (error) throw error; return (data ?? []) as FluxCategory[];
 }
-export async function saveCategory(category: { user_id: string; name: string; kind: 'income' | 'expense'; color?: string | null }) {
+export async function saveCategory(category: FluxCategory) {
   if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
   const { data, error } = await fluxSupabase.from('flux_categories').upsert(category, { onConflict: 'user_id,name,kind' }).select().single();
   if (error) throw error; return data;
