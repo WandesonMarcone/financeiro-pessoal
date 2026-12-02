@@ -22,7 +22,7 @@ function App() {
   useEffect(() => {
     if (!fluxSupabase) return;
     void fluxSupabase.auth.getSession().then(({ data }) => setAuthenticated(Boolean(data.session)));
-    const { data } = fluxSupabase.auth.onAuthStateChange((_event, session) => setAuthenticated(Boolean(session)));
+    const { data } = fluxSupabase.auth.onAuthStateChange((event, session) => { setAuthenticated(Boolean(session)); if (event === 'SIGNED_IN') window.location.reload(); });
     return () => data.subscription.unsubscribe();
   }, []);
   if (authenticated === null) return <div className="auth-loading">Carregando sua sessão…</div>;

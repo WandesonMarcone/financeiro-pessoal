@@ -6,7 +6,11 @@ export type FluxDocument = { id?: string; user_id: string; source: 'upload' | 'g
 
 const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined;
-export const fluxSupabase = (url && key ? createClient(url, key) : null) as unknown as SupabaseClient | null;
+const timeoutFetch: typeof fetch = (input, init) => {
+  const controller = new AbortController(); const timer = window.setTimeout(() => controller.abort(), 15000);
+  return fetch(input, { ...init, signal: controller.signal }).finally(() => window.clearTimeout(timer));
+};
+export const fluxSupabase = (url && key ? createClient(url, key, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }, global: { fetch: timeoutFetch } }) : null) as unknown as SupabaseClient | null;
 
 export async function listTransactions(userId: string) {
   if (!fluxSupabase) return [] as FluxTransaction[];
