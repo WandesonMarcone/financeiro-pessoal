@@ -27,6 +27,16 @@ export async function listAccounts(userId: string) {
   const { data, error } = await fluxSupabase.from('flux_accounts').select('*').eq('user_id', userId).eq('active', true).order('name');
   if (error) throw error; return (data ?? []) as FluxAccount[];
 }
+export async function listCategories(userId: string) {
+  if (!fluxSupabase) return [];
+  const { data, error } = await fluxSupabase.from('flux_categories').select('*').eq('user_id', userId).order('name');
+  if (error) throw error; return data ?? [];
+}
+export async function saveCategory(category: { user_id: string; name: string; kind: 'income' | 'expense'; color?: string | null }) {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const { data, error } = await fluxSupabase.from('flux_categories').upsert(category, { onConflict: 'user_id,name,kind' }).select().single();
+  if (error) throw error; return data;
+}
 export async function saveAccount(account: FluxAccount) {
   if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
   const { data, error } = await fluxSupabase.from('flux_accounts').insert(account).select().single();
