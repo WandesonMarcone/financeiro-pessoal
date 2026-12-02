@@ -6,7 +6,7 @@ export type FluxDocument = { id?: string; user_id: string; source: 'upload' | 'g
 
 const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined;
-export const fluxSupabase: SupabaseClient | null = url && key ? createClient(url, key) : null;
+export const fluxSupabase = (url && key ? createClient(url, key) : null) as unknown as SupabaseClient | null;
 
 export async function listTransactions(userId: string) {
   if (!fluxSupabase) return [] as FluxTransaction[];

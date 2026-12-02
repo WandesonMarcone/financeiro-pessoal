@@ -1,6 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
+import './auth.css';
+import { fluxSupabase } from './fluxData';
 
 type Section = 'overview' | 'transactions' | 'documents' | 'deliveries' | 'settings';
 type Transaction = { id: number; description: string; category: string; date: string; amount: number; kind: 'income' | 'expense' };
@@ -12,10 +14,19 @@ const initialTransactions: Transaction[] = [
 const money = (value: number) => value.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
 function App() {
+  const [authenticated, setAuthenticated] = useState<boolean | null>(fluxSupabase ? null : true);
   const [section, setSection] = useState<Section>('overview');
   const [transactions, setTransactions] = useState(initialTransactions);
   const [showForm, setShowForm] = useState(false);
   const [notice, setNotice] = useState('');
+  useEffect(() => {
+    if (!fluxSupabase) return;
+    void fluxSupabase.auth.getSession().then(({ data }) => setAuthenticated(Boolean(data.session)));
+    const { data } = fluxSupabase.auth.onAuthStateChange((_event, session) => setAuthenticated(Boolean(session)));
+    return () => data.subscription.unsubscribe();
+  }, []);
+  if (authenticated === null) return <div className="auth-loading">Carregando sua sessão…</div>;
+  if (fluxSupabase && !authenticated) return <AuthScreen />;
   const totals = useMemo(() => ({ income: transactions.filter(t => t.kind === 'income').reduce((s, t) => s + t.amount, 0), expense: transactions.filter(t => t.kind === 'expense').reduce((s, t) => s + t.amount, 0) }), [transactions]);
   function addTransaction(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault(); const data = new FormData(event.currentTarget);
@@ -23,9 +34,32 @@ function App() {
     setShowForm(false); setNotice('Lançamento salvo nesta versão inicial.'); event.currentTarget.reset();
   }
   const nav = (next: Section) => { setSection(next); setNotice(''); };
-  return <div className="app-shell"><aside className="sidebar"><div className="brand"><div className="brand-mark">F</div><div><strong>Fluxo</strong><span>finanças pessoais</span></div></div><nav aria-label="Navegação principal"><button className={section === 'overview' ? 'active' : ''} onClick={() => nav('overview')}>Visão geral</button><button className={section === 'transactions' ? 'active' : ''} onClick={() => nav('transactions')}>Lançamentos</button><button className={section === 'documents' ? 'active' : ''} onClick={() => nav('documents')}>Documentos</button></nav><button className="settings-link" onClick={() => nav('settings')}>Configurações</button><div className="sidebar-footer"><span className="status-dot"/>Modo gratuito · dados protegidos</div></aside><main className="content"><header className="topbar"><div><p className="eyebrow">DEZEMBRO 2026</p><h1>{sectionTitle(section)}</h1></div><button className="primary" onClick={() => setShowForm(true)}>+ Novo lançamento</button></header>{notice && <div className="notice">{notice}</div>}{section === 'overview' && <Overview totals={totals} transactions={transactions} onNavigate={nav} />}{section === 'transactions' && <Transactions rows={transactions} />}{section === 'documents' && <Documents onNotice={setNotice} />}{section === 'deliveries' && <Deliveries />}{section === 'settings' && <Settings onNavigate={nav} />}</main>{showForm && <div className="modal-backdrop"><form className="modal" onSubmit={addTransaction}><div className="modal-head"><div><p className="eyebrow">REGISTRO MANUAL</p><h2>Novo lançamento</h2></div><button type="button" className="icon-button" onClick={() => setShowForm(false)}>×</button></div><label>Descrição<input name="description" required placeholder="Ex.: compra no mercado" /></label><div className="form-grid"><label>Tipo<select name="kind"><option value="expense">Despesa</option><option value="income">Receita</option></select></label><label>Categoria<input name="category" required placeholder="Ex.: Alimentação" /></label></div><div className="form-grid"><label>Data<input name="date" type="date" required defaultValue="2026-12-02" /></label><label>Valor<input name="amount" type="number" step="0.01" min="0.01" required placeholder="0,00" /></label></div><button className="primary" type="submit">Salvar lançamento</button></form></div>}</div>;
+  // A sessão é opcional durante o desenvolvimento local; o build publicado exige Supabase.
+  // @ts-ignore JSX narrows the configured client at runtime.
+  return <div className="app-shell"><aside className="sidebar"><div className="brand"><div className="brand-mark">F</div><div><strong>Fluxo</strong><span>finanças pessoais</span></div></div><nav aria-label="Navegação principal"><button className={section === 'overview' ? 'active' : ''} onClick={() => nav('overview')}>Visão geral</button><button className={section === 'transactions' ? 'active' : ''} onClick={() => nav('transactions')}>Lançamentos</button><button className={section === 'documents' ? 'active' : ''} onClick={() => nav('documents')}>Documentos</button></nav><button className="settings-link" onClick={() => nav('settings')}>Configurações</button>{fluxSupabase && <button className="quiet-sidebar" onClick={() => void fluxSupabase.auth.signOut()}>Sair</button>}<div className="sidebar-footer"><span className="status-dot"/>Modo gratuito · dados protegidos</div></aside><main className="content"><header className="topbar"><div><p className="eyebrow">DEZEMBRO 2026</p><h1>{sectionTitle(section)}</h1></div><button className="primary" onClick={() => setShowForm(true)}>+ Novo lançamento</button></header>{notice && <div className="notice">{notice}</div>}{section === 'overview' && <Overview totals={totals} transactions={transactions} onNavigate={nav} />}{section === 'transactions' && <Transactions rows={transactions} />}{section === 'documents' && <Documents onNotice={setNotice} />}{section === 'deliveries' && <Deliveries />}{section === 'settings' && <Settings onNavigate={nav} />}</main>{showForm && <div className="modal-backdrop"><form className="modal" onSubmit={addTransaction}><div className="modal-head"><div><p className="eyebrow">REGISTRO MANUAL</p><h2>Novo lançamento</h2></div><button type="button" className="icon-button" onClick={() => setShowForm(false)}>×</button></div><label>Descrição<input name="description" required placeholder="Ex.: compra no mercado" /></label><div className="form-grid"><label>Tipo<select name="kind"><option value="expense">Despesa</option><option value="income">Receita</option></select></label><label>Categoria<input name="category" required placeholder="Ex.: Alimentação" /></label></div><div className="form-grid"><label>Data<input name="date" type="date" required defaultValue="2026-12-02" /></label><label>Valor<input name="amount" type="number" step="0.01" min="0.01" required placeholder="0,00" /></label></div><button className="primary" type="submit">Salvar lançamento</button></form></div>}</div>;
 }
 const sectionTitle = (section: Section) => ({ overview: 'Visão geral', transactions: 'Lançamentos', documents: 'Documentos', deliveries: 'Controle de entregas', settings: 'Configurações' }[section]);
+function AuthScreen() {
+  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
+  const [email, setEmail] = useState(''); const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false); const [message, setMessage] = useState('');
+  async function submit(event: React.FormEvent) {
+    event.preventDefault(); if (!fluxSupabase) return; setBusy(true); setMessage('');
+    try {
+      const result = mode === 'signin'
+        ? await fluxSupabase.auth.signInWithPassword({ email, password })
+        : await fluxSupabase.auth.signUp({ email, password, options: { emailRedirectTo: window.location.origin } });
+      if (result.error) throw result.error;
+      if (mode === 'signup' && !result.data.session) setMessage('Cadastro realizado. Confirme seu e-mail para entrar.');
+    } catch (error) { setMessage(error instanceof Error ? error.message : 'Não foi possível concluir a operação.'); }
+    finally { setBusy(false); }
+  }
+  async function recover() {
+    if (!fluxSupabase || !email) { setMessage('Informe seu e-mail para recuperar a senha.'); return; }
+    setBusy(true); setMessage(''); const { error } = await fluxSupabase.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin }); setBusy(false); setMessage(error ? error.message : 'Enviamos as instruções de recuperação para o seu e-mail.');
+  }
+  return <div className="auth-shell"><div className="auth-card"><div className="brand auth-brand"><div className="brand-mark">F</div><div><strong>Fluxo</strong><span>finanças pessoais</span></div></div><p className="eyebrow">ÁREA PRIVADA</p><h1>{mode === 'signin' ? 'Bem-vindo de volta.' : 'Crie seu acesso.'}</h1><p className="auth-copy">Seu controle financeiro fica protegido e separado por usuário.</p><form onSubmit={submit}><label>E-mail<input type="email" value={email} onChange={event => setEmail(event.target.value)} required placeholder="seu@email.com" autoComplete="email" /></label><label>Senha<input type="password" value={password} onChange={event => setPassword(event.target.value)} required minLength={8} placeholder="Mínimo de 8 caracteres" autoComplete={mode === 'signin' ? 'current-password' : 'new-password'} /></label><button className="primary" disabled={busy}>{busy ? 'Aguarde…' : mode === 'signin' ? 'Entrar' : 'Criar conta'}</button></form>{message && <p className="auth-message">{message}</p>}<div className="auth-actions">{mode === 'signin' && <button className="text-button" onClick={() => void recover()} disabled={busy}>Esqueci minha senha</button>}<button className="text-button" onClick={() => { setMode(mode === 'signin' ? 'signup' : 'signin'); setMessage(''); }}>{mode === 'signin' ? 'Ainda não tenho uma conta' : 'Já tenho uma conta'}</button></div></div></div>;
+}
 function Overview({ totals, transactions, onNavigate }: { totals: { income: number; expense: number }; transactions: Transaction[]; onNavigate: (section: Section) => void }) { return <><section className="hero-card"><div><p className="eyebrow light">SEU DINHEIRO, MAIS CLARO</p><h2>Uma visão simples do que entra, sai e precisa de atenção.</h2><p>Esta é a nova base do Fluxo. A automação de e-mails, PDFs e extratos será conectada nas próximas etapas.</p></div><div className="hero-orb">↗</div></section><section className="metric-grid"><Metric label="Saldo estimado" value={money(totals.income - totals.expense)} tone="dark" /><Metric label="Receitas no mês" value={money(totals.income)} tone="green" /><Metric label="Despesas no mês" value={money(totals.expense)} tone="cream" /></section><div className="two-columns"><section className="panel"><div className="panel-title"><div><p className="eyebrow">MOVIMENTAÇÃO</p><h2>Últimos lançamentos</h2></div><button className="text-button" onClick={() => onNavigate('transactions')}>Ver todos →</button></div>{transactions.slice(0, 5).map(row => <TransactionRow key={row.id} row={row} />)}</section><section className="panel automation-panel"><p className="eyebrow">PRÓXIMA AUTOMAÇÃO</p><h2>Conecte seu e-mail</h2><p>Encontre faturas, comprovantes e extratos recebidos em PDF sem fazer upload manual.</p><button className="secondary" onClick={() => onNavigate('settings')}>Configurar conexão</button></section></div></>; }
 function Metric({ label, value, tone }: { label: string; value: string; tone: string }) { return <div className={`metric ${tone}`}><span>{label}</span><strong>{value}</strong><small>dezembro de 2026</small></div>; }
 function TransactionRow({ row }: { row: Transaction }) { return <div className="transaction-row"><div className={`transaction-icon ${row.kind}`}>{row.kind === 'income' ? '↑' : '↓'}</div><div className="transaction-info"><strong>{row.description}</strong><span>{row.category} · {row.date.split('-').reverse().join('/')}</span></div><strong className={row.kind === 'income' ? 'positive' : 'negative'}>{row.kind === 'income' ? '+' : '-'} {money(row.amount)}</strong></div>; }
