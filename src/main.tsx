@@ -2,14 +2,14 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
 import './auth.css';
-import { fluxSupabase } from './fluxData';
+import { fluxSupabase, listAccounts, listCategories, listTransactions, saveAccount, saveCategory, saveTransaction, type FluxAccount, type FluxTransaction } from './fluxData';
 
 type Section = 'overview' | 'transactions' | 'documents' | 'deliveries' | 'settings';
-type Transaction = { id: number; description: string; category: string; date: string; amount: number; kind: 'income' | 'expense' };
+type Transaction = { id: string; description: string; category: string; date: string; amount: number; kind: 'income' | 'expense' };
 const initialTransactions: Transaction[] = [
-  { id: 1, description: 'Salário', category: 'Renda', date: '2026-12-01', amount: 4200, kind: 'income' },
-  { id: 2, description: 'Supermercado', category: 'Alimentação', date: '2026-12-01', amount: 286.4, kind: 'expense' },
-  { id: 3, description: 'Combustível', category: 'Transporte', date: '2026-12-02', amount: 180, kind: 'expense' },
+  { id: 'demo-1', description: 'Salário', category: 'Renda', date: '2026-12-01', amount: 4200, kind: 'income' },
+  { id: 'demo-2', description: 'Supermercado', category: 'Alimentação', date: '2026-12-01', amount: 286.4, kind: 'expense' },
+  { id: 'demo-3', description: 'Combustível', category: 'Transporte', date: '2026-12-02', amount: 180, kind: 'expense' },
 ];
 const money = (value: number) => value.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
@@ -17,6 +17,9 @@ function App() {
   const [authenticated, setAuthenticated] = useState<boolean | null>(fluxSupabase ? null : true);
   const [section, setSection] = useState<Section>('overview');
   const [transactions, setTransactions] = useState(initialTransactions);
+  const [accounts, setAccounts] = useState<FluxAccount[]>([]);
+  const [userId, setUserId] = useState<string | null>(null);
+  const [loadingData, setLoadingData] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [notice, setNotice] = useState('');
   useEffect(() => {
@@ -25,18 +28,58 @@ function App() {
     const { data } = fluxSupabase.auth.onAuthStateChange((event, session) => { setAuthenticated(Boolean(session)); if (event === 'SIGNED_IN') window.location.reload(); });
     return () => data.subscription.unsubscribe();
   }, []);
+  useEffect(() => {
+    if (!fluxSupabase || authenticated !== true) return;
+    let cancelled = false;
+    setLoadingData(true);
+    void (async () => {
+      try {
+        const { data: userData } = await fluxSupabase.auth.getUser();
+        const currentUser = userData.user;
+        if (!currentUser || cancelled) return;
+        setUserId(currentUser.id);
+        const [dbTransactions, dbAccounts, dbCategories] = await Promise.all([
+          listTransactions(currentUser.id), listAccounts(currentUser.id), listCategories(currentUser.id),
+        ]);
+        if (cancelled) return;
+        const nextAccounts = dbAccounts.length ? dbAccounts : [await saveAccount({ user_id: currentUser.id, name: 'Carteira principal', account_type: 'cash', opening_balance_cents: 0, active: true })];
+        setAccounts(nextAccounts);
+        if (!dbTransactions.length) {
+          for (const category of [{ name: 'Renda', kind: 'income' as const, color: '#4d9850' }, { name: 'Alimentação', kind: 'expense' as const, color: '#bb754c' }, { name: 'Transporte', kind: 'expense' as const, color: '#947438' }]) {
+            if (!dbCategories.some(item => item.name === category.name && item.kind === category.kind)) await saveCategory({ user_id: currentUser.id, ...category });
+          }
+          setTransactions([]);
+        } else {
+          setTransactions(dbTransactions.filter(row => row.kind !== 'transfer').map(row => ({ id: row.id ?? crypto.randomUUID(), description: row.description, category: dbCategories.find(item => item.id === row.category_id)?.name ?? 'Sem categoria', date: row.occurred_on, amount: row.amount_cents / 100, kind: row.kind as 'income' | 'expense' })));
+        }
+      } catch (error) { if (!cancelled) setNotice(error instanceof Error ? `Não foi possível carregar seus dados: ${error.message}` : 'Não foi possível carregar seus dados.'); }
+      finally { if (!cancelled) setLoadingData(false); }
+    })();
+    return () => { cancelled = true; };
+  }, [authenticated]);
   const totals = useMemo(() => ({ income: transactions.filter(t => t.kind === 'income').reduce((s, t) => s + t.amount, 0), expense: transactions.filter(t => t.kind === 'expense').reduce((s, t) => s + t.amount, 0) }), [transactions]);
   if (authenticated === null) return <div className="auth-loading">Carregando sua sessão…</div>;
   if (fluxSupabase && !authenticated) return <AuthScreen />;
-  function addTransaction(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault(); const data = new FormData(event.currentTarget);
-    setTransactions(current => [{ id: Date.now(), description: String(data.get('description')), category: String(data.get('category')), date: String(data.get('date')), amount: Number(data.get('amount')), kind: data.get('kind') as Transaction['kind'] }, ...current]);
-    setShowForm(false); setNotice('Lançamento salvo nesta versão inicial.'); event.currentTarget.reset();
+  async function addTransaction(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault(); const form = event.currentTarget; const data = new FormData(form);
+    const kind = data.get('kind') as 'income' | 'expense'; const amount = Number(data.get('amount')); const description = String(data.get('description')); const date = String(data.get('date')); const categoryName = String(data.get('category'));
+    try {
+      if (fluxSupabase && userId) {
+        let category = (await listCategories(userId)).find(item => item.name.toLowerCase() === categoryName.toLowerCase() && item.kind === kind);
+        if (!category) category = await saveCategory({ user_id: userId, name: categoryName, kind });
+        const saved = await saveTransaction({ user_id: userId, account_id: accounts[0]?.id ?? null, category_id: category.id, kind, description, amount_cents: Math.round(amount * 100), occurred_on: date, source: 'manual' });
+        setTransactions(current => [{ id: saved.id ?? crypto.randomUUID(), description, category: categoryName, date, amount, kind }, ...current]);
+        setNotice('Lançamento salvo no Supabase.');
+      } else {
+        setTransactions(current => [{ id: crypto.randomUUID(), description, category: categoryName, date, amount, kind }, ...current]); setNotice('Lançamento salvo nesta versão local.');
+      }
+      setShowForm(false); form.reset();
+    } catch (error) { setNotice(error instanceof Error ? `Não foi possível salvar: ${error.message}` : 'Não foi possível salvar o lançamento.'); }
   }
   const nav = (next: Section) => { setSection(next); setNotice(''); };
   // A sessão é opcional durante o desenvolvimento local; o build publicado exige Supabase.
   // @ts-ignore JSX narrows the configured client at runtime.
-  return <div className="app-shell"><aside className="sidebar"><div className="brand"><div className="brand-mark">F</div><div><strong>Fluxo</strong><span>finanças pessoais</span></div></div><nav aria-label="Navegação principal"><button className={section === 'overview' ? 'active' : ''} onClick={() => nav('overview')}>Visão geral</button><button className={section === 'transactions' ? 'active' : ''} onClick={() => nav('transactions')}>Lançamentos</button><button className={section === 'documents' ? 'active' : ''} onClick={() => nav('documents')}>Documentos</button></nav><button className="settings-link" onClick={() => nav('settings')}>Configurações</button>{fluxSupabase && <button className="quiet-sidebar" onClick={() => void fluxSupabase.auth.signOut()}>Sair</button>}<div className="sidebar-footer"><span className="status-dot"/>Modo gratuito · dados protegidos</div></aside><main className="content"><header className="topbar"><div><p className="eyebrow">DEZEMBRO 2026</p><h1>{sectionTitle(section)}</h1></div><button className="primary" onClick={() => setShowForm(true)}>+ Novo lançamento</button></header>{notice && <div className="notice">{notice}</div>}{section === 'overview' && <Overview totals={totals} transactions={transactions} onNavigate={nav} />}{section === 'transactions' && <Transactions rows={transactions} />}{section === 'documents' && <Documents onNotice={setNotice} />}{section === 'deliveries' && <Deliveries />}{section === 'settings' && <Settings onNavigate={nav} />}</main>{showForm && <div className="modal-backdrop"><form className="modal" onSubmit={addTransaction}><div className="modal-head"><div><p className="eyebrow">REGISTRO MANUAL</p><h2>Novo lançamento</h2></div><button type="button" className="icon-button" onClick={() => setShowForm(false)}>×</button></div><label>Descrição<input name="description" required placeholder="Ex.: compra no mercado" /></label><div className="form-grid"><label>Tipo<select name="kind"><option value="expense">Despesa</option><option value="income">Receita</option></select></label><label>Categoria<input name="category" required placeholder="Ex.: Alimentação" /></label></div><div className="form-grid"><label>Data<input name="date" type="date" required defaultValue="2026-12-02" /></label><label>Valor<input name="amount" type="number" step="0.01" min="0.01" required placeholder="0,00" /></label></div><button className="primary" type="submit">Salvar lançamento</button></form></div>}</div>;
+  return <div className="app-shell"><aside className="sidebar"><div className="brand"><div className="brand-mark">F</div><div><strong>Fluxo</strong><span>finanças pessoais</span></div></div><nav aria-label="Navegação principal"><button className={section === 'overview' ? 'active' : ''} onClick={() => nav('overview')}>Visão geral</button><button className={section === 'transactions' ? 'active' : ''} onClick={() => nav('transactions')}>Lançamentos</button><button className={section === 'documents' ? 'active' : ''} onClick={() => nav('documents')}>Documentos</button></nav><button className="settings-link" onClick={() => nav('settings')}>Configurações</button>{fluxSupabase && <button className="quiet-sidebar" onClick={() => void fluxSupabase.auth.signOut()}>Sair</button>}<div className="sidebar-footer"><span className="status-dot"/>Modo gratuito · dados protegidos</div></aside><main className="content"><header className="topbar"><div><p className="eyebrow">DEZEMBRO 2026</p><h1>{sectionTitle(section)}</h1></div><button className="primary" onClick={() => setShowForm(true)}>+ Novo lançamento</button></header>{loadingData && <div className="notice">Sincronizando seus dados…</div>}{notice && <div className="notice">{notice}</div>}{section === 'overview' && <Overview totals={totals} transactions={transactions} onNavigate={nav} />}{section === 'transactions' && <Transactions rows={transactions} />}{section === 'documents' && <Documents onNotice={setNotice} />}{section === 'deliveries' && <Deliveries />}{section === 'settings' && <Settings onNavigate={nav} />}</main>{showForm && <div className="modal-backdrop"><form className="modal" onSubmit={addTransaction}><div className="modal-head"><div><p className="eyebrow">REGISTRO MANUAL</p><h2>Novo lançamento</h2></div><button type="button" className="icon-button" onClick={() => setShowForm(false)}>×</button></div><label>Descrição<input name="description" required placeholder="Ex.: compra no mercado" /></label><div className="form-grid"><label>Tipo<select name="kind"><option value="expense">Despesa</option><option value="income">Receita</option></select></label><label>Categoria<input name="category" required placeholder="Ex.: Alimentação" /></label></div><div className="form-grid"><label>Data<input name="date" type="date" required defaultValue="2026-12-02" /></label><label>Valor<input name="amount" type="number" step="0.01" min="0.01" required placeholder="0,00" /></label></div><button className="primary" type="submit">Salvar lançamento</button></form></div>}</div>;
 }
 const sectionTitle = (section: Section) => ({ overview: 'Visão geral', transactions: 'Lançamentos', documents: 'Documentos', deliveries: 'Controle de entregas', settings: 'Configurações' }[section]);
 function AuthScreen() {
