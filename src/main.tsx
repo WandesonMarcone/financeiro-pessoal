@@ -25,9 +25,9 @@ function App() {
     const { data } = fluxSupabase.auth.onAuthStateChange((event, session) => { setAuthenticated(Boolean(session)); if (event === 'SIGNED_IN') window.location.reload(); });
     return () => data.subscription.unsubscribe();
   }, []);
+  const totals = useMemo(() => ({ income: transactions.filter(t => t.kind === 'income').reduce((s, t) => s + t.amount, 0), expense: transactions.filter(t => t.kind === 'expense').reduce((s, t) => s + t.amount, 0) }), [transactions]);
   if (authenticated === null) return <div className="auth-loading">Carregando sua sessão…</div>;
   if (fluxSupabase && !authenticated) return <AuthScreen />;
-  const totals = useMemo(() => ({ income: transactions.filter(t => t.kind === 'income').reduce((s, t) => s + t.amount, 0), expense: transactions.filter(t => t.kind === 'expense').reduce((s, t) => s + t.amount, 0) }), [transactions]);
   function addTransaction(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault(); const data = new FormData(event.currentTarget);
     setTransactions(current => [{ id: Date.now(), description: String(data.get('description')), category: String(data.get('category')), date: String(data.get('date')), amount: Number(data.get('amount')), kind: data.get('kind') as Transaction['kind'] }, ...current]);
