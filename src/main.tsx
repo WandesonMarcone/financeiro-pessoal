@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
 import './auth.css';
-import { fluxSupabase, listAccounts, listCategories, listTransactions, saveAccount, saveCategory, saveTransaction, type FluxAccount, type FluxTransaction } from './fluxData';
+import { fluxSupabase, listAccounts, listCategories, listTransactions, saveAccount, saveCategory, saveTransaction, type FluxAccount, type FluxCategory } from './fluxData';
 
 type Section = 'overview' | 'transactions' | 'documents' | 'deliveries' | 'settings';
 type Transaction = { id: string; description: string; category: string; date: string; amount: number; kind: 'income' | 'expense' };
@@ -12,12 +12,26 @@ const initialTransactions: Transaction[] = [
   { id: 'demo-3', description: 'Combustível', category: 'Transporte', date: '2026-12-02', amount: 180, kind: 'expense' },
 ];
 const money = (value: number) => value.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+const categoryCatalog = [
+  { name: 'Mercado', kind: 'expense' as const, children: ['Alimentação', 'Higiene pessoal', 'Limpeza doméstica', 'Bebidas', 'Utilidades'] },
+  { name: 'Moradia', kind: 'expense' as const, children: ['Aluguel', 'Condomínio', 'Energia', 'Água', 'Gás', 'Internet e telefone', 'Manutenção'] },
+  { name: 'Transporte', kind: 'expense' as const, children: ['Combustível', 'Uber e aplicativos', 'Transporte público', 'Estacionamento', 'Manutenção do veículo', 'Seguro e IPVA'] },
+  { name: 'Saúde', kind: 'expense' as const, children: ['Consultas', 'Exames', 'Medicamentos', 'Plano de saúde', 'Odontologia'] },
+  { name: 'Educação', kind: 'expense' as const, children: ['Cursos', 'Livros e materiais', 'Mensalidade'] },
+  { name: 'Lazer e estilo de vida', kind: 'expense' as const, children: ['Restaurantes', 'Lanches e delivery', 'Entretenimento', 'Viagens', 'Roupas e acessórios'] },
+  { name: 'Família e pessoais', kind: 'expense' as const, children: ['Cuidados pessoais', 'Presentes', 'Pets', 'Doações'] },
+  { name: 'Serviços financeiros', kind: 'expense' as const, children: ['Tarifas bancárias', 'Juros e multas', 'Seguros', 'Impostos'] },
+  { name: 'Receitas', kind: 'income' as const, children: ['Salário', 'Rendimentos', 'Freelance', 'Vendas', 'Reembolsos', 'Outras receitas'] },
+];
+const flattenCatalog = (userId: string): FluxCategory[] => categoryCatalog.flatMap((group, groupIndex) => [{ user_id: userId, name: group.name, kind: group.kind, slug: group.name.toLowerCase().replace(/[^a-z0-9]+/g, '-'), is_system: true, sort_order: groupIndex * 100 }, ...group.children.map((child, childIndex) => ({ user_id: userId, name: child, kind: group.kind, slug: `${group.name}-${child}`.toLowerCase().replace(/[^a-z0-9]+/g, '-'), is_system: true, sort_order: groupIndex * 100 + childIndex + 1 }))]);
+const categoryLabel = (categoryId: string | null | undefined, categories: FluxCategory[]) => { const category = categories.find(item => item.id === categoryId); if (!category) return 'Sem categoria'; const parent = categories.find(item => item.id === category.parent_id); return parent ? `${parent.name} · ${category.name}` : category.name; };
 
 function App() {
   const [authenticated, setAuthenticated] = useState<boolean | null>(fluxSupabase ? null : true);
   const [section, setSection] = useState<Section>('overview');
   const [transactions, setTransactions] = useState(initialTransactions);
   const [accounts, setAccounts] = useState<FluxAccount[]>([]);
+  const [categories, setCategories] = useState<FluxCategory[]>([]);
   const [userId, setUserId] = useState<string | null>(null);
   const [loadingData, setLoadingData] = useState(false);
   const [showForm, setShowForm] = useState(false);
@@ -44,13 +58,25 @@ function App() {
         if (cancelled) return;
         const nextAccounts = dbAccounts.length ? dbAccounts : [await saveAccount({ user_id: currentUser.id, name: 'Carteira principal', account_type: 'cash', opening_balance_cents: 0, active: true })];
         setAccounts(nextAccounts);
+        let allCategories = dbCategories;
+        const catalog = flattenCatalog(currentUser.id);
+        if (dbCategories.length < catalog.length) {
+          const missing = catalog.filter(item => !dbCategories.some(existing => existing.name === item.name && existing.kind === item.kind));
+          if (missing.length) await Promise.all(missing.map(item => saveCategory(item)));
+          allCategories = await listCategories(currentUser.id);
+        }
+        const mainByName = new Map(allCategories.filter(item => !item.parent_id).map(item => [item.name, item.id]));
+        const childrenWithoutParent = allCategories.filter(item => item.parent_id == null && categoryCatalog.some(group => group.name === item.name));
+        if (childrenWithoutParent.length) {
+          const childUpdates = catalog.filter(item => item.parent_id == null && categoryCatalog.some(group => group.children.includes(item.name))).map(item => ({ ...item, parent_id: mainByName.get(categoryCatalog.find(group => group.children.includes(item.name))?.name ?? '') ?? null }));
+          await Promise.all(childUpdates.filter(item => item.parent_id).map(item => saveCategory(item)));
+          allCategories = await listCategories(currentUser.id);
+        }
+        setCategories(allCategories);
         if (!dbTransactions.length) {
-          for (const category of [{ name: 'Renda', kind: 'income' as const, color: '#4d9850' }, { name: 'Alimentação', kind: 'expense' as const, color: '#bb754c' }, { name: 'Transporte', kind: 'expense' as const, color: '#947438' }]) {
-            if (!dbCategories.some(item => item.name === category.name && item.kind === category.kind)) await saveCategory({ user_id: currentUser.id, ...category });
-          }
           setTransactions([]);
         } else {
-          setTransactions(dbTransactions.filter(row => row.kind !== 'transfer').map(row => ({ id: row.id ?? crypto.randomUUID(), description: row.description, category: dbCategories.find(item => item.id === row.category_id)?.name ?? 'Sem categoria', date: row.occurred_on, amount: row.amount_cents / 100, kind: row.kind as 'income' | 'expense' })));
+          setTransactions(dbTransactions.filter(row => row.kind !== 'transfer').map(row => ({ id: row.id ?? crypto.randomUUID(), description: row.description, category: categoryLabel(row.category_id, allCategories), date: row.occurred_on, amount: row.amount_cents / 100, kind: row.kind as 'income' | 'expense' })));
         }
       } catch (error) { if (!cancelled) setNotice(error instanceof Error ? `Não foi possível carregar seus dados: ${error.message}` : 'Não foi possível carregar seus dados.'); }
       finally { if (!cancelled) setLoadingData(false); }
@@ -62,16 +88,15 @@ function App() {
   if (fluxSupabase && !authenticated) return <AuthScreen />;
   async function addTransaction(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault(); const form = event.currentTarget; const data = new FormData(form);
-    const kind = data.get('kind') as 'income' | 'expense'; const amount = Number(data.get('amount')); const description = String(data.get('description')); const date = String(data.get('date')); const categoryName = String(data.get('category'));
+    const kind = data.get('kind') as 'income' | 'expense'; const amount = Number(data.get('amount')); const description = String(data.get('description')); const date = String(data.get('date')); const categoryId = String(data.get('category_id')); const selectedCategory = categories.find(item => item.id === categoryId && item.kind === kind);
+    if (!selectedCategory) { setNotice('Selecione uma categoria válida para o tipo de lançamento.'); return; }
     try {
       if (fluxSupabase && userId) {
-        let category = (await listCategories(userId)).find(item => item.name.toLowerCase() === categoryName.toLowerCase() && item.kind === kind);
-        if (!category) category = await saveCategory({ user_id: userId, name: categoryName, kind });
-        const saved = await saveTransaction({ user_id: userId, account_id: accounts[0]?.id ?? null, category_id: category.id, kind, description, amount_cents: Math.round(amount * 100), occurred_on: date, source: 'manual' });
-        setTransactions(current => [{ id: saved.id ?? crypto.randomUUID(), description, category: categoryName, date, amount, kind }, ...current]);
+        const saved = await saveTransaction({ user_id: userId, account_id: accounts[0]?.id ?? null, category_id: selectedCategory.id, kind, description, amount_cents: Math.round(amount * 100), occurred_on: date, source: 'manual' });
+        setTransactions(current => [{ id: saved.id ?? crypto.randomUUID(), description, category: categoryLabel(selectedCategory.id, categories), date, amount, kind }, ...current]);
         setNotice('Lançamento salvo no Supabase.');
       } else {
-        setTransactions(current => [{ id: crypto.randomUUID(), description, category: categoryName, date, amount, kind }, ...current]); setNotice('Lançamento salvo nesta versão local.');
+        setTransactions(current => [{ id: crypto.randomUUID(), description, category: categoryLabel(categoryId, categories), date, amount, kind }, ...current]); setNotice('Lançamento salvo nesta versão local.');
       }
       setShowForm(false); form.reset();
     } catch (error) { setNotice(error instanceof Error ? `Não foi possível salvar: ${error.message}` : 'Não foi possível salvar o lançamento.'); }
@@ -79,7 +104,7 @@ function App() {
   const nav = (next: Section) => { setSection(next); setNotice(''); };
   // A sessão é opcional durante o desenvolvimento local; o build publicado exige Supabase.
   // @ts-ignore JSX narrows the configured client at runtime.
-  return <div className="app-shell"><aside className="sidebar"><div className="brand"><div className="brand-mark">F</div><div><strong>Fluxo</strong><span>finanças pessoais</span></div></div><nav aria-label="Navegação principal"><button className={section === 'overview' ? 'active' : ''} onClick={() => nav('overview')}>Visão geral</button><button className={section === 'transactions' ? 'active' : ''} onClick={() => nav('transactions')}>Lançamentos</button><button className={section === 'documents' ? 'active' : ''} onClick={() => nav('documents')}>Documentos</button></nav><button className="settings-link" onClick={() => nav('settings')}>Configurações</button>{fluxSupabase && <button className="quiet-sidebar" onClick={() => void fluxSupabase.auth.signOut()}>Sair</button>}<div className="sidebar-footer"><span className="status-dot"/>Modo gratuito · dados protegidos</div></aside><main className="content"><header className="topbar"><div><p className="eyebrow">DEZEMBRO 2026</p><h1>{sectionTitle(section)}</h1></div><button className="primary" onClick={() => setShowForm(true)}>+ Novo lançamento</button></header>{loadingData && <div className="notice">Sincronizando seus dados…</div>}{notice && <div className="notice">{notice}</div>}{section === 'overview' && <Overview totals={totals} transactions={transactions} onNavigate={nav} />}{section === 'transactions' && <Transactions rows={transactions} />}{section === 'documents' && <Documents onNotice={setNotice} />}{section === 'deliveries' && <Deliveries />}{section === 'settings' && <Settings onNavigate={nav} />}</main>{showForm && <div className="modal-backdrop"><form className="modal" onSubmit={addTransaction}><div className="modal-head"><div><p className="eyebrow">REGISTRO MANUAL</p><h2>Novo lançamento</h2></div><button type="button" className="icon-button" onClick={() => setShowForm(false)}>×</button></div><label>Descrição<input name="description" required placeholder="Ex.: compra no mercado" /></label><div className="form-grid"><label>Tipo<select name="kind"><option value="expense">Despesa</option><option value="income">Receita</option></select></label><label>Categoria<input name="category" required placeholder="Ex.: Alimentação" /></label></div><div className="form-grid"><label>Data<input name="date" type="date" required defaultValue="2026-12-02" /></label><label>Valor<input name="amount" type="number" step="0.01" min="0.01" required placeholder="0,00" /></label></div><button className="primary" type="submit">Salvar lançamento</button></form></div>}</div>;
+  return <div className="app-shell"><aside className="sidebar"><div className="brand"><div className="brand-mark">F</div><div><strong>Fluxo</strong><span>finanças pessoais</span></div></div><nav aria-label="Navegação principal"><button className={section === 'overview' ? 'active' : ''} onClick={() => nav('overview')}>Visão geral</button><button className={section === 'transactions' ? 'active' : ''} onClick={() => nav('transactions')}>Lançamentos</button><button className={section === 'documents' ? 'active' : ''} onClick={() => nav('documents')}>Documentos</button></nav><button className="settings-link" onClick={() => nav('settings')}>Configurações</button>{fluxSupabase && <button className="quiet-sidebar" onClick={() => void fluxSupabase.auth.signOut()}>Sair</button>}<div className="sidebar-footer"><span className="status-dot"/>Modo gratuito · dados protegidos</div></aside><main className="content"><header className="topbar"><div><p className="eyebrow">DEZEMBRO 2026</p><h1>{sectionTitle(section)}</h1></div><button className="primary" onClick={() => setShowForm(true)}>+ Novo lançamento</button></header>{loadingData && <div className="notice">Sincronizando seus dados…</div>}{notice && <div className="notice">{notice}</div>}{section === 'overview' && <Overview totals={totals} transactions={transactions} onNavigate={nav} />}{section === 'transactions' && <Transactions rows={transactions} />}{section === 'documents' && <Documents onNotice={setNotice} />}{section === 'deliveries' && <Deliveries />}{section === 'settings' && <Settings onNavigate={nav} />}</main>{showForm && <div className="modal-backdrop"><form className="modal" onSubmit={addTransaction}><div className="modal-head"><div><p className="eyebrow">REGISTRO MANUAL</p><h2>Novo lançamento</h2></div><button type="button" className="icon-button" onClick={() => setShowForm(false)}>×</button></div><label>Descrição<input name="description" required placeholder="Ex.: compra no mercado" /></label><div className="form-grid"><label>Tipo<select name="kind"><option value="expense">Despesa</option><option value="income">Receita</option></select></label><label>Categoria<select name="category_id" required><option value="">Selecione uma categoria</option>{categories.filter(item => item.kind === 'expense' || item.kind === 'income').map(item => <option key={item.id} value={item.id}>{categoryLabel(item.id, categories)}{item.kind === 'income' ? ' (receita)' : ''}</option>)}</select></label></div><div className="form-grid"><label>Data<input name="date" type="date" required defaultValue="2026-12-02" /></label><label>Valor<input name="amount" type="number" step="0.01" min="0.01" required placeholder="0,00" /></label></div><button className="primary" type="submit">Salvar lançamento</button></form></div>}</div>;
 }
 const sectionTitle = (section: Section) => ({ overview: 'Visão geral', transactions: 'Lançamentos', documents: 'Documentos', deliveries: 'Controle de entregas', settings: 'Configurações' }[section]);
 function AuthScreen() {
