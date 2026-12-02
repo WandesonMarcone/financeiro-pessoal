@@ -1,0 +1,35 @@
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+
+export type FluxTransaction = { id?: string; user_id: string; account_id?: string | null; category_id?: string | null; kind: 'income' | 'expense' | 'transfer'; description: string; amount_cents: number; occurred_on: string; source?: 'manual' | 'ofx' | 'csv' | 'email' | 'document'; external_key?: string | null; notes?: string | null };
+export type FluxAccount = { id?: string; user_id: string; name: string; institution?: string | null; account_type?: 'checking' | 'savings' | 'wallet' | 'cash' | 'other'; opening_balance_cents?: number; active?: boolean };
+export type FluxDocument = { id?: string; user_id: string; source: 'upload' | 'gmail' | 'outlook'; file_name: string; mime_type?: string | null; sender?: string | null; subject?: string | null; received_at?: string | null; document_type?: 'bill' | 'invoice' | 'statement' | 'receipt' | 'proof' | 'unknown'; amount_cents?: number | null; due_on?: string | null; status?: 'pending' | 'review' | 'linked' | 'ignored' | 'error'; extracted_data?: Record<string, unknown> };
+
+const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
+const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined;
+export const fluxSupabase: SupabaseClient | null = url && key ? createClient(url, key) : null;
+
+export async function listTransactions(userId: string) {
+  if (!fluxSupabase) return [] as FluxTransaction[];
+  const { data, error } = await fluxSupabase.from('flux_transactions').select('*').eq('user_id', userId).order('occurred_on', { ascending: false });
+  if (error) throw error; return (data ?? []) as FluxTransaction[];
+}
+export async function saveTransaction(transaction: FluxTransaction) {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const { data, error } = await fluxSupabase.from('flux_transactions').insert(transaction).select().single();
+  if (error) throw error; return data as FluxTransaction;
+}
+export async function listAccounts(userId: string) {
+  if (!fluxSupabase) return [] as FluxAccount[];
+  const { data, error } = await fluxSupabase.from('flux_accounts').select('*').eq('user_id', userId).eq('active', true).order('name');
+  if (error) throw error; return (data ?? []) as FluxAccount[];
+}
+export async function saveAccount(account: FluxAccount) {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const { data, error } = await fluxSupabase.from('flux_accounts').insert(account).select().single();
+  if (error) throw error; return data as FluxAccount;
+}
+export async function saveDocument(document: FluxDocument) {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const { data, error } = await fluxSupabase.from('flux_documents').insert(document).select().single();
+  if (error) throw error; return data as FluxDocument;
+}
