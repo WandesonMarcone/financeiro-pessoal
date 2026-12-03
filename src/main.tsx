@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
 import './auth.css';
-import { analyzeDocument, downloadDocument, fluxSupabase, listAccounts, listCategories, listCreditCards, listDocuments, listRecurring, listTransactions, preparePdfForAnalysis, saveAccount, saveCategory, saveCreditCard, saveRecurring, saveTransaction, uploadDocument, type FluxAccount, type FluxCategory, type FluxCreditCard, type FluxDocument, type FluxRecurring } from './fluxData';
+import { analyzeDocument, clearPendingUpload, downloadDocument, fluxSupabase, listAccounts, listCategories, listCreditCards, listDocuments, listRecurring, listTransactions, loadPendingUpload, preparePdfForAnalysis, saveAccount, saveCategory, saveCreditCard, saveRecurring, saveTransaction, savePendingUpload, updateDocument, uploadDocument, type FluxAccount, type FluxCategory, type FluxCreditCard, type FluxDocument, type FluxRecurring } from './fluxData';
 
 type Section = 'overview' | 'transactions' | 'documents' | 'deliveries' | 'settings';
 type Transaction = { id: string; description: string; category: string; date: string; amount: number; kind: 'income' | 'expense' };
@@ -41,7 +41,7 @@ function App() {
   useEffect(() => {
     if (!fluxSupabase) return;
     void fluxSupabase.auth.getSession().then(({ data }) => setAuthenticated(Boolean(data.session)));
-    const { data } = fluxSupabase.auth.onAuthStateChange((event, session) => { setAuthenticated(Boolean(session)); if (event === 'SIGNED_IN') window.location.reload(); });
+    const { data } = fluxSupabase.auth.onAuthStateChange((_event, session) => { setAuthenticated(Boolean(session)); });
     return () => data.subscription.unsubscribe();
   }, []);
   useEffect(() => {
@@ -107,7 +107,7 @@ function App() {
   const nav = (next: Section) => { setSection(next); setNotice(''); };
   // A sessão é opcional durante o desenvolvimento local; o build publicado exige Supabase.
   // @ts-ignore JSX narrows the configured client at runtime.
-  return <div className="app-shell"><aside className="sidebar"><div className="brand"><div className="brand-mark">F</div><div><strong>Fluxo</strong><span>finanças pessoais</span></div></div><nav aria-label="Navegação principal"><button className={section === 'overview' ? 'active' : ''} onClick={() => nav('overview')}>Visão geral</button><button className={section === 'transactions' ? 'active' : ''} onClick={() => nav('transactions')}>Lançamentos</button><button className={section === 'documents' ? 'active' : ''} onClick={() => nav('documents')}>Documentos</button></nav><button className="settings-link" onClick={() => nav('settings')}>Configurações</button>{fluxSupabase && <button className="quiet-sidebar" onClick={() => void fluxSupabase.auth.signOut()}>Sair</button>}<div className="sidebar-footer"><span className="status-dot"/>Modo gratuito · dados protegidos</div></aside><main className="content"><header className="topbar"><div><p className="eyebrow">DEZEMBRO 2026</p><h1>{sectionTitle(section)}</h1></div><button className="primary" onClick={() => setShowForm(true)}>+ Novo lançamento</button></header>{loadingData && <div className="notice">Sincronizando seus dados…</div>}{notice && <div className="notice">{notice}</div>}{section === 'overview' && <Overview totals={totals} transactions={transactions} onNavigate={nav} />}{section === 'transactions' && <Transactions rows={transactions} />}{section === 'documents' && <DocumentsV3 userId={userId} accounts={accounts} cards={creditCards} onNotice={setNotice} />}{section === 'deliveries' && <Deliveries />}{section === 'settings' && <Settings onNavigate={nav} userId={userId} accounts={accounts} categories={categories} creditCards={creditCards} recurring={recurring} onCardSaved={card => setCreditCards(items => [...items, card])} onRecurringSaved={item => setRecurring(items => [...items, item])} />}</main>{showForm && <div className="modal-backdrop"><form className="modal" onSubmit={addTransaction}><div className="modal-head"><div><p className="eyebrow">REGISTRO MANUAL</p><h2>Novo lançamento</h2></div><button type="button" className="icon-button" onClick={() => setShowForm(false)}>×</button></div><label>Descrição<input name="description" required placeholder="Ex.: compra no mercado" /></label><div className="form-grid"><label>Tipo<select name="kind"><option value="expense">Despesa</option><option value="income">Receita</option></select></label><label>Categoria<select name="category_id" required><option value="">Selecione uma categoria</option>{categories.filter(item => item.kind === 'expense' || item.kind === 'income').map(item => <option key={item.id} value={item.id}>{categoryLabel(item.id, categories)}{item.kind === 'income' ? ' (receita)' : ''}</option>)}</select></label></div><div className="form-grid"><label>Data<input name="date" type="date" required defaultValue="2026-12-02" /></label><label>Valor<input name="amount" type="number" step="0.01" min="0.01" required placeholder="0,00" /></label></div><button className="primary" type="submit">Salvar lançamento</button></form></div>}</div>;
+  return <div className="app-shell"><aside className="sidebar"><div className="brand"><div className="brand-mark">F</div><div><strong>Fluxo</strong><span>finanças pessoais</span></div></div><nav aria-label="Navegação principal"><button className={section === 'overview' ? 'active' : ''} onClick={() => nav('overview')}>Visão geral</button><button className={section === 'transactions' ? 'active' : ''} onClick={() => nav('transactions')}>Lançamentos</button><button className={section === 'documents' ? 'active' : ''} onClick={() => nav('documents')}>Documentos</button></nav><button className="settings-link" onClick={() => nav('settings')}>Configurações</button>{fluxSupabase && <button className="quiet-sidebar" onClick={() => void fluxSupabase.auth.signOut()}>Sair</button>}<div className="sidebar-footer"><span className="status-dot"/>Modo gratuito · dados protegidos</div></aside><main className="content"><header className="topbar"><div><p className="eyebrow">DEZEMBRO 2026</p><h1>{sectionTitle(section)}</h1></div><button className="primary" onClick={() => setShowForm(true)}>+ Novo lançamento</button></header>{loadingData && <div className="notice">Sincronizando seus dados…</div>}{notice && <div className="notice">{notice}</div>}{section === 'overview' && <Overview totals={totals} transactions={transactions} onNavigate={nav} />}{section === 'transactions' && <Transactions rows={transactions} />}{section === 'documents' && <DocumentsV3 userId={userId} accounts={accounts} cards={creditCards} categories={categories} onNotice={setNotice} />}{section === 'deliveries' && <Deliveries />}{section === 'settings' && <Settings onNavigate={nav} userId={userId} accounts={accounts} categories={categories} creditCards={creditCards} recurring={recurring} onCardSaved={card => setCreditCards(items => [...items, card])} onRecurringSaved={item => setRecurring(items => [...items, item])} />}</main>{showForm && <div className="modal-backdrop"><form className="modal" onSubmit={addTransaction}><div className="modal-head"><div><p className="eyebrow">REGISTRO MANUAL</p><h2>Novo lançamento</h2></div><button type="button" className="icon-button" onClick={() => setShowForm(false)}>×</button></div><label>Descrição<input name="description" required placeholder="Ex.: compra no mercado" /></label><div className="form-grid"><label>Tipo<select name="kind"><option value="expense">Despesa</option><option value="income">Receita</option></select></label><label>Categoria<select name="category_id" required><option value="">Selecione uma categoria</option>{categories.filter(item => item.kind === 'expense' || item.kind === 'income').map(item => <option key={item.id} value={item.id}>{categoryLabel(item.id, categories)}{item.kind === 'income' ? ' (receita)' : ''}</option>)}</select></label></div><div className="form-grid"><label>Data<input name="date" type="date" required defaultValue="2026-12-02" /></label><label>Valor<input name="amount" type="number" step="0.01" min="0.01" required placeholder="0,00" /></label></div><button className="primary" type="submit">Salvar lançamento</button></form></div>}</div>;
 }
 const sectionTitle = (section: Section) => ({ overview: 'Visão geral', transactions: 'Lançamentos', documents: 'Documentos', deliveries: 'Controle de entregas', settings: 'Configurações' }[section]);
 function AuthScreen() {
@@ -146,13 +146,17 @@ function DocumentsV2({ userId, cards, onNotice }: { userId: string | null; cards
   return <section className="document-grid"><div className="panel upload-panel"><div className="upload-icon">✦</div><p className="eyebrow">DOCUMENTOS</p><h2>Organize seus documentos por mês.</h2><p>Escolha o tipo, o cartão e o mês. Faturas serão nomeadas automaticamente e armazenadas na pasta mensal correspondente.</p><label>Tipo de documento<select value={documentType} disabled={busy} onChange={event => setDocumentType(event.target.value as NonNullable<FluxDocument['document_type']>)}><option value="unknown">Outro documento</option><option value="invoice">Fatura de cartão</option><option value="bill">Conta / boleto</option><option value="statement">Extrato bancário</option><option value="proof">Contracheque</option><option value="receipt">Comprovante</option></select></label>{documentType === 'invoice' && <label>Fatura de qual cartão?<select value={cardId} disabled={busy} onChange={event => setCardId(event.target.value)}><option value="">Selecione o cartão</option>{cards.map(card => <option key={card.id} value={card.id}>{card.name}{card.institution ? ` · ${card.institution}` : ''}</option>)}</select></label>}<label>Mês de referência<input type="month" value={month} disabled={busy} onChange={event => setMonth(event.target.value)} /></label><label className="dropzone"><input type="file" accept=".pdf,.csv,.ofx,.xlsx" disabled={busy} onChange={handleFile} /><span>{busy ? 'Armazenando e analisando…' : 'Arraste ou escolha um arquivo'}</span><small>PDF, OFX, CSV ou XLSX · armazenamento privado</small></label></div><div className="panel"><p className="eyebrow">REVISÃO DOS DOCUMENTOS</p><h2>Análise antes do lançamento</h2><p className="muted">O sistema identifica valores, parcelas, vencimentos e transferências. Nada entra no financeiro sem sua confirmação.</p>{documents.length === 0 && <p className="muted">Nenhum documento processado ainda.</p>}{documents.map(document => <div className="setting-row" key={document.id}><div><strong>{document.file_name}</strong><span>{summary(document)}</span></div><div><span className="tag planned">{document.status === 'review' ? 'Revisar' : document.status}</span><button className="text-button" disabled={busy} onClick={() => void reanalyze(document)}>Reanalisar</button></div></div>)}</div></section>;
 }
 
-function DocumentsV3({ userId, accounts, cards, onNotice }: { userId: string | null; accounts: FluxAccount[]; cards: FluxCreditCard[]; onNotice: (text: string) => void }) {
+function DocumentsV3({ userId, accounts, cards, categories, onNotice }: { userId: string | null; accounts: FluxAccount[]; cards: FluxCreditCard[]; categories: FluxCategory[]; onNotice: (text: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [documents, setDocuments] = useState<FluxDocument[]>([]);
   const [selected, setSelected] = useState<FluxDocument | null>(null);
+  const [editingIndex, setEditingIndex] = useState<number | null>(null);
+  const [editingDescription, setEditingDescription] = useState('');
   const [documentType, setDocumentType] = useState<NonNullable<FluxDocument['document_type']>>('unknown');
   const [cardId, setCardId] = useState('');
   const [accountId, setAccountId] = useState('');
+  const [categoryId, setCategoryId] = useState('');
+  const [subcategoryId, setSubcategoryId] = useState('');
   const [month, setMonth] = useState('2026-12');
   const [periodStart, setPeriodStart] = useState('');
   const [periodEnd, setPeriodEnd] = useState('');
@@ -165,18 +169,22 @@ function DocumentsV3({ userId, accounts, cards, onNotice }: { userId: string | n
     return account?.institution || account?.name || null;
   }
 
-  async function processFile(file: File) {
+  async function processFile(file: File, queuedMetadata?: Parameters<typeof uploadDocument>[2]) {
     if (!userId) return;
-    if (documentType === 'invoice' && !cardId) { onNotice('Selecione qual cartão recebeu esta fatura.'); return; }
-    if ((documentType === 'statement' || documentType === 'bill') && !accountId) { onNotice('Selecione a conta ou banco relacionado ao documento.'); return; }
+    const currentCard = cards.find(item => item.id === cardId);
+    const metadata = queuedMetadata ?? { document_type: documentType, credit_card_id: currentCard?.id ?? null, credit_card_name: currentCard?.name ?? null, account_id: accountId || null, institution: institutionForAccount(accountId), category_id: categoryId || null, subcategory_id: subcategoryId || null, document_month: month, period_start: periodStart || null, period_end: periodEnd || null };
+    if (metadata.document_type === 'invoice' && !metadata.credit_card_id) { onNotice('Selecione qual cartão recebeu esta fatura.'); return; }
+    if ((metadata.document_type === 'statement' || metadata.document_type === 'bill') && !metadata.account_id) { onNotice('Selecione o banco ou conta relacionado ao documento.'); return; }
+    if ((metadata.document_type === 'bill' || metadata.document_type === 'proof') && !metadata.category_id) { onNotice('Selecione a categoria financeira do documento.'); return; }
     setBusy(true);
     try {
-      const card = cards.find(item => item.id === cardId);
-      const document = await uploadDocument(userId, file, { document_type: documentType, credit_card_id: card?.id ?? null, credit_card_name: card?.name ?? null, account_id: accountId || null, institution: institutionForAccount(accountId), document_month: month, period_start: periodStart || null, period_end: periodEnd || null });
+      await savePendingUpload({ userId, file, metadata });
+      const document = await uploadDocument(userId, file, metadata);
       onNotice(`${document.file_name} foi armazenado. Identificando o conteúdo…`);
       const pdfInput = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf') ? await preparePdfForAnalysis(file) : undefined;
       await analyzeDocument(document.id!, pdfInput);
       await refresh();
+      await clearPendingUpload();
       onNotice(`${document.file_name} foi processado. O sistema só pedirá revisão se encontrar baixa confiabilidade.`);
     } catch (error) { onNotice(error instanceof Error ? `Não foi possível processar o documento: ${error.message}` : 'Não foi possível processar o documento.'); }
     finally { setBusy(false); }
@@ -187,6 +195,11 @@ function DocumentsV3({ userId, accounts, cards, onNotice }: { userId: string | n
     if (file) await processFile(file);
     event.target.value = '';
   }
+
+  useEffect(() => {
+    if (!userId) return;
+    void loadPendingUpload().then(item => { if (item?.userId === userId && !busy) void processFile(item.file, item.metadata); }).catch(() => undefined);
+  }, [userId]);
 
   async function reanalyze(document: FluxDocument) {
     if (!document.id) return;
@@ -201,13 +214,24 @@ function DocumentsV3({ userId, accounts, cards, onNotice }: { userId: string | n
     finally { setBusy(false); }
   }
 
+  async function saveDescriptionEdit(index: number) {
+    if (!selected?.id || !userId) return;
+    const data = { ...(selected.extracted_data ?? {}) };
+    const transactions = Array.isArray(data.transactions) ? [...data.transactions] as Array<Record<string, unknown>> : [];
+    if (!transactions[index]) return;
+    transactions[index] = { ...transactions[index], description: editingDescription.trim() || transactions[index].description };
+    const updated = await updateDocument(selected.id, userId, { extracted_data: { ...data, transactions }, status: 'review' });
+    setSelected(updated); setDocuments(items => items.map(item => item.id === updated.id ? updated : item)); setEditingIndex(null); onNotice('Nome da movimentação atualizado.');
+  }
+
   function summary(document: FluxDocument) {
     const data = document.extracted_data ?? {};
     const tx = Array.isArray(data.transactions) ? data.transactions.length : 0;
     const future = Array.isArray(data.future_commitments) ? data.future_commitments.length : Array.isArray(data.future_installments) ? data.future_installments.length : 0;
-    const confidence = String(data.fields_confidence ?? 'medium');
     const kind = String(data.document_kind ?? document.document_type ?? 'documento');
-    return `${kind} · ${tx} movimentações · ${future} compromissos · confiança ${confidence}`;
+    const labels: Record<string, string> = { credit_card_statement: 'Fatura de cartão', utility_bill: 'Conta de energia', bank_statement: 'Extrato bancário', payslip: 'Contracheque', receipt: 'Comprovante', unknown: 'Documento' };
+    const amount = typeof data.amount_cents === 'number' ? ` · ${money(data.amount_cents / 100)}` : '';
+    return `${labels[kind] ?? 'Documento'}${amount} · ${tx} ${kind === 'credit_card_statement' ? 'compras' : 'movimentações'}${future ? ` · ${future} compromissos futuros` : ''}`;
   }
 
   function isReviewRequired(document: FluxDocument) { return document.extracted_data?.review_required !== false; }
@@ -232,19 +256,36 @@ function DocumentsV3({ userId, accounts, cards, onNotice }: { userId: string | n
     const future = Array.isArray(data.future_commitments) ? data.future_commitments as Array<Record<string, unknown>> : Array.isArray(data.future_installments) ? data.future_installments as Array<Record<string, unknown>> : [];
     const kindLabels: Record<string, string> = { credit_card_statement: 'Fatura de cartão', utility_bill: 'Conta / boleto', bank_statement: 'Extrato bancário', payslip: 'Contracheque', receipt: 'Comprovante', unknown: 'Documento não identificado' };
     const kind = String(data.document_kind ?? document.document_type ?? 'unknown');
+    const category = categories.find(item => item.id === document.category_id);
+    const subcategory = categories.find(item => item.id === document.subcategory_id);
+    const displayField = (label: string, value: unknown) => <div><small>{label}</small><strong>{String(value ?? 'Não identificado')}</strong></div>;
+    const isUtility = kind === 'utility_bill';
+    const isInvoice = kind === 'credit_card_statement';
+    const isStatement = kind === 'bank_statement';
+    const isPayslip = kind === 'payslip';
+    const installmentLabel = (item: Record<string, unknown>) => item.installment && typeof item.installment === 'object' ? `${String((item.installment as Record<string, unknown>).current ?? '?')}/${String((item.installment as Record<string, unknown>).total ?? '?')}` : item.installment_current != null || item.installment_total != null ? `${String(item.installment_current ?? '?')}/${String(item.installment_total ?? '?')}` : '';
     return <div className="review-content">
       <div className="review-summary-grid">
-        <div><small>Tipo</small><strong>{kindLabels[kind] ?? kind}</strong></div>
-        <div><small>Instituição</small><strong>{String(data.institution ?? document.institution ?? 'Não identificada')}</strong></div>
-        <div><small>Confiança</small><strong>{String(data.fields_confidence ?? data.confidence ?? 'medium')}</strong></div>
-        <div><small>Valor principal</small><strong>{centsLabel(data.amount_cents ?? data.statement_total_cents ?? document.amount_cents)}</strong></div>
-        <div><small>Vencimento</small><strong>{dateLabel(data.due_on ?? document.due_on)}</strong></div>
-        <div><small>Leitura</small><strong>{String(data.parser ?? 'não informado')}</strong></div>
+        {displayField('Tipo', kindLabels[kind] ?? kind)}
+        {displayField('Instituição', data.institution ?? document.institution ?? (isPayslip ? 'Exército Brasileiro' : 'Não identificada'))}
+        {isUtility && displayField('Categoria', `${category?.name ?? 'Moradia'}${subcategory ? ` · ${subcategory.name}` : ' · Energia'}`)}
+        {isInvoice && displayField('Cartão', data.card_last_four ? `Caixa · final ${String(data.card_last_four)}` : 'Caixa')}
+        {isStatement && displayField('Cobertura', `${dateLabel(document.period_start ?? data.period_start)} até ${dateLabel(document.period_end ?? data.period_end)}`)}
+        {isPayslip && displayField('Mês de referência', document.document_month ? new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric' }).format(new Date(`${document.document_month}T12:00:00`)) : 'Não identificado')}
+        {isPayslip ? displayField('Líquido recebido', centsLabel(data.net_cents ?? data.amount_cents)) : displayField(isStatement ? 'Total do período' : 'Valor da conta/fatura', centsLabel(data.amount_cents ?? data.statement_total_cents ?? document.amount_cents))}
+        {isUtility && displayField('Vencimento', dateLabel(data.due_on ?? document.due_on))}
+        {isInvoice && displayField('Vencimento', dateLabel(data.due_on ?? document.due_on))}
+        {isPayslip && displayField('Bruto', centsLabel(data.gross_cents))}
+        {isPayslip && displayField('Descontos', centsLabel(data.deductions_cents))}
+        {isUtility && displayField('Consumo', data.consumption_kwh ? `${String(data.consumption_kwh)} kWh` : 'Não identificado')}
+        {isUtility && displayField('Leitura atual', data.current_reading ?? 'Não identificada')}
+        {isUtility && displayField('Economia vs. mês anterior', data.savings_percent != null ? `${String(data.savings_percent)}%` : 'A partir da próxima conta')}
+        {isStatement && displayField('Banco/conta', data.institution ?? document.institution ?? 'Selecionado no envio')}
       </div>
       {typeof data.review_notes === 'string' && <p className="review-note">{data.review_notes}</p>}
-      {Array.isArray(data.review_notes) && <p className="review-note">{data.review_notes.join(' ')}</p>}
-      <div className="review-section"><h3>Movimentações encontradas ({transactions.length})</h3>{transactions.length === 0 ? <p className="muted">Nenhuma movimentação foi extraída.</p> : <div className="review-list">{transactions.map((item, index) => <div className="review-item" key={`${String(item.external_key ?? index)}`}><div><strong>{String(item.description || item.complement || 'Sem descrição')}</strong><span>{dateLabel(item.date)}{item.suggested_category ? ` · ${String(item.suggested_category)}` : ''}</span></div><div><strong>{centsLabel(item.amount_cents)}</strong><span>{String(item.kind ?? 'não classificado')}{item.installment && typeof item.installment === 'object' ? ` · parcela ${String((item.installment as Record<string, unknown>).current ?? '?')}/${String((item.installment as Record<string, unknown>).total ?? '?')}` : ''}</span></div></div>)}</div>}</div>
-      <div className="review-section"><h3>Compromissos futuros ({future.length})</h3>{future.length === 0 ? <p className="muted">Nenhum compromisso futuro foi identificado.</p> : <div className="review-list">{future.map((item, index) => <div className="review-item" key={`${String(item.description ?? index)}`}><div><strong>{String(item.description ?? 'Sem descrição')}</strong><span>{item.remaining ? `${String(item.remaining)} parcelas restantes` : 'Parcelamento detectado'}</span></div><strong>{centsLabel(item.amount_cents ?? item.installment_amount_cents)}</strong></div>)}</div>}</div>
+      {Array.isArray(data.review_notes) && <p className="review-note">{data.review_notes.filter(note => typeof note === 'string' && !/análise local|nenhuma ia|google api|parser/i.test(note)).join(' ')}</p>}
+      {!isUtility && !isPayslip && <div className="review-section"><h3>{isInvoice ? 'Compras da fatura' : 'Movimentações do período'} ({transactions.length})</h3>{transactions.length === 0 ? <p className="muted">Nenhuma movimentação foi extraída.</p> : <div className="review-list">{transactions.map((item, index) => <div className="review-item" key={`${String(item.external_key ?? index)}`}><div>{editingIndex === index ? <input className="inline-edit" value={editingDescription} onChange={event => setEditingDescription(event.target.value)} /> : <strong>{String(item.description || item.complement || 'Sem descrição')}</strong>}<span>{dateLabel(item.date)}{item.suggested_category ? ` · ${String(item.suggested_category)}` : ''}{installmentLabel(item) ? ` · parcela ${installmentLabel(item)}` : ''}</span></div><div><strong>{centsLabel(item.amount_cents)}</strong><span>{String(item.kind ?? 'não classificado')}</span>{isInvoice && editingIndex !== index && <button className="text-button" onClick={() => { setEditingIndex(index); setEditingDescription(String(item.description ?? '')); }}>Editar nome</button>}{editingIndex === index && <button className="text-button" onClick={() => void saveDescriptionEdit(index)}>Salvar nome</button>}</div></div>)}</div>}</div>}
+      <div className="review-section"><h3>Compromissos futuros ({future.length})</h3>{future.length === 0 ? <p className="muted">Nenhum compromisso futuro foi identificado.</p> : <div className="review-list">{future.map((item, index) => <div className="review-item" key={`${String(item.description ?? index)}`}><div><strong>{String(item.description ?? 'Sem descrição')}</strong><span>{item.remaining ?? item.remaining_occurrences ? `${String(item.remaining ?? item.remaining_occurrences)} parcelas restantes` : 'Parcelamento detectado'}</span></div><strong>{centsLabel(item.amount_cents ?? item.installment_amount_cents)}</strong></div>)}</div>}</div>
       <p className="review-disclaimer">Nada será lançado automaticamente. Esta tela é apenas uma prévia para conferência.</p>
     </div>;
   }
@@ -253,12 +294,13 @@ function DocumentsV3({ userId, accounts, cards, onNotice }: { userId: string | n
     <section className="document-grid">
       <div className="panel upload-panel">
         <div className="upload-icon">✦</div><p className="eyebrow">DOCUMENTOS</p><h2>Organize antes de analisar.</h2>
-        <p>Informe o contexto do arquivo. Planilhas e PDFs com texto serão lidos localmente; imagens e casos confusos usam IA.</p>
+        <p>Informe o tipo e o contexto antes de escolher o arquivo. Assim o sistema sabe quais campos deve procurar.</p>
         <label>Tipo de documento<select value={documentType} disabled={busy} onChange={event => setDocumentType(event.target.value as NonNullable<FluxDocument['document_type']>)}><option value="unknown">Outro documento</option><option value="invoice">Fatura de cartão</option><option value="bill">Conta / boleto</option><option value="statement">Extrato bancário</option><option value="proof">Contracheque</option><option value="receipt">Comprovante</option></select></label>
         {documentType === 'invoice' && <label>Fatura de qual cartão?<select value={cardId} disabled={busy} onChange={event => setCardId(event.target.value)}><option value="">Selecione o cartão</option>{cards.map(card => <option key={card.id} value={card.id}>{card.name}{card.institution ? ` · ${card.institution}` : ''}</option>)}</select></label>}
         {(documentType === 'statement' || documentType === 'bill') && <label>Banco ou conta<select value={accountId} disabled={busy} onChange={event => setAccountId(event.target.value)}><option value="">Selecione a conta</option>{accounts.map(account => <option key={account.id} value={account.id}>{account.institution || account.name}</option>)}</select></label>}
-        <label>Mês de referência<input type="month" value={month} disabled={busy} onChange={event => setMonth(event.target.value)} /></label>
-        {(documentType === 'statement' || documentType === 'bill') && <div className="form-grid"><label>Período inicial<input type="date" value={periodStart} disabled={busy} onChange={event => setPeriodStart(event.target.value)} /></label><label>Período final<input type="date" value={periodEnd} disabled={busy} onChange={event => setPeriodEnd(event.target.value)} /></label></div>}
+        {(documentType === 'bill' || documentType === 'proof') && <div className="form-grid"><label>Categoria<select value={categoryId} disabled={busy} onChange={event => { setCategoryId(event.target.value); setSubcategoryId(''); }}><option value="">Selecione a categoria</option>{categories.filter(item => !item.parent_id && item.kind === 'expense').map(item => <option key={item.id} value={item.id}>{item.name}</option>)}{documentType === 'proof' && categories.filter(item => !item.parent_id && item.kind === 'income').map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><label>Subcategoria<select value={subcategoryId} disabled={busy || !categoryId} onChange={event => setSubcategoryId(event.target.value)}><option value="">Selecione a subcategoria</option>{categories.filter(item => item.parent_id === categoryId).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label></div>}
+        <label>{documentType === 'statement' ? 'Mês do extrato' : documentType === 'proof' ? 'Mês do contracheque' : 'Mês de referência'}<input type="month" value={month} disabled={busy} onChange={event => setMonth(event.target.value)} /></label>
+        {documentType === 'statement' && <div className="form-grid"><label>Início da cobertura<input type="date" value={periodStart} disabled={busy} onChange={event => setPeriodStart(event.target.value)} /></label><label>Fim da cobertura<input type="date" value={periodEnd} disabled={busy} onChange={event => setPeriodEnd(event.target.value)} /></label></div>}
         <label className="dropzone"><input type="file" accept=".pdf,.csv,.ofx,.xlsx" disabled={busy} onChange={handleFile} /><span>{busy ? 'Processando documento…' : 'Arraste ou escolha um arquivo'}</span><small>PDF, OFX, CSV ou XLSX · armazenamento privado</small></label>
       </div>
       <div className="panel"><p className="eyebrow">PROCESSAMENTO INTELIGENTE</p><h2>Revisão somente quando necessário</h2><p className="muted">Documentos confiáveis ficam aprovados automaticamente. O botão de revisão abre os dados extraídos para conferência quando houver dúvida.</p>
