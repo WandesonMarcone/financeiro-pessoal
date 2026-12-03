@@ -9,7 +9,7 @@ export type FluxAccount = { id?: string; user_id: string; name: string; institut
 export type FluxCategory = { id?: string; user_id: string; name: string; kind: 'income' | 'expense'; parent_id?: string | null; slug?: string | null; color?: string | null; is_system?: boolean; sort_order?: number };
 export type FluxCreditCard = { id?: string; user_id: string; name: string; institution?: string | null; last_four?: string | null; limit_cents?: number; closing_day?: number | null; due_day?: number | null; active?: boolean };
 export type FluxRecurring = { id?: string; user_id: string; account_id?: string | null; category_id?: string | null; kind: 'income' | 'expense'; description: string; amount_cents: number; frequency?: 'monthly' | 'yearly'; day_of_month?: number | null; next_due_on: string; variable_amount?: boolean; active?: boolean; notes?: string | null };
-export type FluxDocument = { id?: string; user_id: string; source: 'upload' | 'gmail' | 'outlook'; file_name: string; mime_type?: string | null; storage_path?: string | null; sender?: string | null; subject?: string | null; received_at?: string | null; document_type?: 'bill' | 'invoice' | 'statement' | 'receipt' | 'proof' | 'unknown'; amount_cents?: number | null; due_on?: string | null; status?: 'pending' | 'review' | 'linked' | 'ignored' | 'error'; extracted_data?: Record<string, unknown> };
+export type FluxDocument = { id?: string; user_id: string; source: 'upload' | 'gmail' | 'outlook'; file_name: string; mime_type?: string | null; storage_path?: string | null; sender?: string | null; subject?: string | null; received_at?: string | null; document_type?: 'bill' | 'invoice' | 'statement' | 'receipt' | 'proof' | 'unknown'; credit_card_id?: string | null; document_month?: string | null; amount_cents?: number | null; due_on?: string | null; status?: 'pending' | 'review' | 'linked' | 'ignored' | 'error'; extracted_data?: Record<string, unknown> };
 
 const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined;
@@ -63,13 +63,20 @@ export async function listDocuments(userId: string) {
   const { data, error } = await fluxSupabase.from('flux_documents').select('*').eq('user_id', userId).order('created_at', { ascending: false });
   if (error) throw error; return (data ?? []) as FluxDocument[];
 }
-export async function uploadDocument(userId: string, file: File) {
+export type DocumentUploadMetadata = { document_type: NonNullable<FluxDocument['document_type']>; credit_card_id?: string | null; credit_card_name?: string | null; document_month: string };
+const monthLabel = (value: string) => new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric' }).format(new Date(`${value}-01T12:00:00`));
+const safeSegment = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '');
+
+export async function uploadDocument(userId: string, file: File, metadata: DocumentUploadMetadata) {
   if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
-  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-  const storagePath = `${userId}/${crypto.randomUUID()}-${safeName}`;
+  const [year, month] = metadata.document_month.split('-');
+  const cardName = metadata.document_type === 'invoice' ? (metadata.credit_card_name || 'Cartão') : '';
+  const generatedName = metadata.document_type === 'invoice' ? `Fatura ${cardName} ${monthLabel(metadata.document_month)}.pdf` : file.name;
+  const safeName = safeSegment(generatedName);
+  const storagePath = `${userId}/${year}/${month}/${crypto.randomUUID()}-${safeName}`;
   const { error: uploadError } = await fluxSupabase.storage.from('flux-financial-documents').upload(storagePath, file, { contentType: file.type || 'application/octet-stream', upsert: false });
   if (uploadError) throw uploadError;
-  return saveDocument({ user_id: userId, source: 'upload', file_name: file.name, mime_type: file.type || null, storage_path: storagePath, status: 'review' });
+  return saveDocument({ user_id: userId, source: 'upload', file_name: generatedName, mime_type: file.type || null, storage_path: storagePath, document_type: metadata.document_type, credit_card_id: metadata.credit_card_id ?? null, document_month: `${metadata.document_month}-01`, status: 'review' });
 }
 export async function downloadDocument(document: FluxDocument) {
   if (!fluxSupabase || !document.storage_path) throw new Error('Arquivo privado não encontrado.');
