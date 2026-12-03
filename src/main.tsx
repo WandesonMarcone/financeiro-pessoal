@@ -212,6 +212,43 @@ function DocumentsV3({ userId, accounts, cards, onNotice }: { userId: string | n
 
   function isReviewRequired(document: FluxDocument) { return document.extracted_data?.review_required !== false; }
 
+  function extractedValue(document: FluxDocument, key: string) {
+    return (document.extracted_data ?? {})[key];
+  }
+
+  function centsLabel(value: unknown) {
+    return typeof value === 'number' && Number.isFinite(value) ? money(value / 100) : 'Não identificado';
+  }
+
+  function dateLabel(value: unknown) {
+    if (typeof value !== 'string' || !value) return 'Data não identificada';
+    const parsed = new Date(`${value}T12:00:00`);
+    return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleDateString('pt-BR');
+  }
+
+  function reviewPanel(document: FluxDocument) {
+    const data = document.extracted_data ?? {};
+    const transactions = Array.isArray(data.transactions) ? data.transactions as Array<Record<string, unknown>> : [];
+    const future = Array.isArray(data.future_commitments) ? data.future_commitments as Array<Record<string, unknown>> : Array.isArray(data.future_installments) ? data.future_installments as Array<Record<string, unknown>> : [];
+    const kindLabels: Record<string, string> = { credit_card_statement: 'Fatura de cartão', utility_bill: 'Conta / boleto', bank_statement: 'Extrato bancário', payslip: 'Contracheque', receipt: 'Comprovante', unknown: 'Documento não identificado' };
+    const kind = String(data.document_kind ?? document.document_type ?? 'unknown');
+    return <div className="review-content">
+      <div className="review-summary-grid">
+        <div><small>Tipo</small><strong>{kindLabels[kind] ?? kind}</strong></div>
+        <div><small>Instituição</small><strong>{String(data.institution ?? document.institution ?? 'Não identificada')}</strong></div>
+        <div><small>Confiança</small><strong>{String(data.fields_confidence ?? data.confidence ?? 'medium')}</strong></div>
+        <div><small>Valor principal</small><strong>{centsLabel(data.amount_cents ?? data.statement_total_cents ?? document.amount_cents)}</strong></div>
+        <div><small>Vencimento</small><strong>{dateLabel(data.due_on ?? document.due_on)}</strong></div>
+        <div><small>Leitura</small><strong>{String(data.parser ?? 'não informado')}</strong></div>
+      </div>
+      {typeof data.review_notes === 'string' && <p className="review-note">{data.review_notes}</p>}
+      {Array.isArray(data.review_notes) && <p className="review-note">{data.review_notes.join(' ')}</p>}
+      <div className="review-section"><h3>Movimentações encontradas ({transactions.length})</h3>{transactions.length === 0 ? <p className="muted">Nenhuma movimentação foi extraída.</p> : <div className="review-list">{transactions.map((item, index) => <div className="review-item" key={`${String(item.external_key ?? index)}`}><div><strong>{String(item.description || item.complement || 'Sem descrição')}</strong><span>{dateLabel(item.date)}{item.suggested_category ? ` · ${String(item.suggested_category)}` : ''}</span></div><div><strong>{centsLabel(item.amount_cents)}</strong><span>{String(item.kind ?? 'não classificado')}{item.installment && typeof item.installment === 'object' ? ` · parcela ${String((item.installment as Record<string, unknown>).current ?? '?')}/${String((item.installment as Record<string, unknown>).total ?? '?')}` : ''}</span></div></div>)}</div>}</div>
+      <div className="review-section"><h3>Compromissos futuros ({future.length})</h3>{future.length === 0 ? <p className="muted">Nenhum compromisso futuro foi identificado.</p> : <div className="review-list">{future.map((item, index) => <div className="review-item" key={`${String(item.description ?? index)}`}><div><strong>{String(item.description ?? 'Sem descrição')}</strong><span>{item.remaining ? `${String(item.remaining)} parcelas restantes` : 'Parcelamento detectado'}</span></div><strong>{centsLabel(item.amount_cents ?? item.installment_amount_cents)}</strong></div>)}</div>}</div>
+      <p className="review-disclaimer">Nada será lançado automaticamente. Esta tela é apenas uma prévia para conferência.</p>
+    </div>;
+  }
+
   return <>
     <section className="document-grid">
       <div className="panel upload-panel">
@@ -226,10 +263,10 @@ function DocumentsV3({ userId, accounts, cards, onNotice }: { userId: string | n
       </div>
       <div className="panel"><p className="eyebrow">PROCESSAMENTO INTELIGENTE</p><h2>Revisão somente quando necessário</h2><p className="muted">Documentos confiáveis ficam aprovados automaticamente. O botão de revisão abre os dados extraídos para conferência quando houver dúvida.</p>
         {documents.length === 0 && <p className="muted">Nenhum documento processado ainda.</p>}
-        {documents.map(document => <div className="setting-row" key={document.id}><div><strong>{document.file_name}</strong><span>{summary(document)}</span></div><div className="document-actions"><span className={`tag ${isReviewRequired(document) ? 'planned' : 'ready'}`}>{isReviewRequired(document) ? 'Revisar' : 'Aprovado'}</span><button className="text-button" disabled={busy} onClick={() => setSelected(document)}>Revisar</button><button className="text-button" disabled={busy} onClick={() => void reanalyze(document)}>Reanalisar</button></div></div>)}
+        {documents.map(document => <div className="setting-row" key={document.id}><div><strong>{document.file_name}</strong><span>{summary(document)}</span></div><div className="document-actions"><span className={`tag ${isReviewRequired(document) ? 'planned' : 'ready'}`}>{isReviewRequired(document) ? 'Revisar necessário' : 'Aprovado'}</span><button className="text-button" disabled={busy} onClick={() => setSelected(document)}>{isReviewRequired(document) ? 'Ver revisão' : 'Ver detalhes'}</button><button className="text-button" disabled={busy} onClick={() => void reanalyze(document)}>Reanalisar</button></div></div>)}
       </div>
     </section>
-    {selected && <div className="modal-backdrop" onClick={() => setSelected(null)}><section className="modal" onClick={event => event.stopPropagation()}><div className="modal-head"><div><p className="eyebrow">CONFERÊNCIA</p><h2>{selected.file_name}</h2></div><button type="button" className="icon-button" onClick={() => setSelected(null)}>×</button></div><p className="muted">Confira os dados identificados. Nenhuma movimentação é criada automaticamente nesta etapa.</p><pre className="review-json">{JSON.stringify(selected.extracted_data ?? {}, null, 2)}</pre><button className="secondary" onClick={() => setSelected(null)}>Fechar revisão</button></section></div>}
+    {selected && <div className="modal-backdrop" onClick={() => setSelected(null)}><section className="modal review-modal" onClick={event => event.stopPropagation()}><div className="modal-head"><div><p className="eyebrow">CONFERÊNCIA</p><h2>{selected.file_name}</h2></div><button type="button" className="icon-button" onClick={() => setSelected(null)}>×</button></div><p className="muted">Aqui você vê o que o sistema conseguiu ler em linguagem normal. Se algum campo estiver errado, reanalise o arquivo ou corrija antes de importar.</p>{reviewPanel(selected)}<button className="secondary" onClick={() => setSelected(null)}>Fechar revisão</button></section></div>}
   </>;
 }
 
