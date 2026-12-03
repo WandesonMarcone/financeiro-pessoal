@@ -3,6 +3,8 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 export type FluxTransaction = { id?: string; user_id: string; account_id?: string | null; category_id?: string | null; kind: 'income' | 'expense' | 'transfer'; description: string; amount_cents: number; occurred_on: string; source?: 'manual' | 'ofx' | 'csv' | 'email' | 'document'; external_key?: string | null; notes?: string | null };
 export type FluxAccount = { id?: string; user_id: string; name: string; institution?: string | null; account_type?: 'checking' | 'savings' | 'wallet' | 'cash' | 'other'; opening_balance_cents?: number; active?: boolean };
 export type FluxCategory = { id?: string; user_id: string; name: string; kind: 'income' | 'expense'; parent_id?: string | null; slug?: string | null; color?: string | null; is_system?: boolean; sort_order?: number };
+export type FluxCreditCard = { id?: string; user_id: string; name: string; institution?: string | null; last_four?: string | null; limit_cents?: number; closing_day?: number | null; due_day?: number | null; active?: boolean };
+export type FluxRecurring = { id?: string; user_id: string; account_id?: string | null; category_id?: string | null; kind: 'income' | 'expense'; description: string; amount_cents: number; frequency?: 'monthly' | 'yearly'; day_of_month?: number | null; next_due_on: string; variable_amount?: boolean; active?: boolean; notes?: string | null };
 export type FluxDocument = { id?: string; user_id: string; source: 'upload' | 'gmail' | 'outlook'; file_name: string; mime_type?: string | null; sender?: string | null; subject?: string | null; received_at?: string | null; document_type?: 'bill' | 'invoice' | 'statement' | 'receipt' | 'proof' | 'unknown'; amount_cents?: number | null; due_on?: string | null; status?: 'pending' | 'review' | 'linked' | 'ignored' | 'error'; extracted_data?: Record<string, unknown> };
 
 const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
@@ -43,6 +45,10 @@ export async function saveAccount(account: FluxAccount) {
   const { data, error } = await fluxSupabase.from('flux_accounts').insert(account).select().single();
   if (error) throw error; return data as FluxAccount;
 }
+export async function listCreditCards(userId: string) { if (!fluxSupabase) return [] as FluxCreditCard[]; const { data, error } = await fluxSupabase.from('flux_credit_cards').select('*').eq('user_id', userId).eq('active', true).order('name'); if (error) throw error; return (data ?? []) as FluxCreditCard[]; }
+export async function saveCreditCard(card: FluxCreditCard) { if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.'); const { data, error } = await fluxSupabase.from('flux_credit_cards').insert(card).select().single(); if (error) throw error; return data as FluxCreditCard; }
+export async function listRecurring(userId: string) { if (!fluxSupabase) return [] as FluxRecurring[]; const { data, error } = await fluxSupabase.from('flux_recurring_transactions').select('*').eq('user_id', userId).eq('active', true).order('next_due_on'); if (error) throw error; return (data ?? []) as FluxRecurring[]; }
+export async function saveRecurring(item: FluxRecurring) { if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.'); const { data, error } = await fluxSupabase.from('flux_recurring_transactions').insert(item).select().single(); if (error) throw error; return data as FluxRecurring; }
 export async function saveDocument(document: FluxDocument) {
   if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
   const { data, error } = await fluxSupabase.from('flux_documents').insert(document).select().single();
