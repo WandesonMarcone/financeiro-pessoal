@@ -40,9 +40,13 @@ function imageContent(images: PageImage[]) {
   return images.map(image => ({ type: "image_url", image_url: { url: image.data_url, detail: "high" } }));
 }
 
+async function providerFetch(url: string, init: RequestInit) {
+  return fetch(url, { ...init, signal: AbortSignal.timeout(12000) });
+}
+
 async function analyzeWithGroq(key: string, images: PageImage[], text: string) {
-  const response = await fetch("https://api.groq.com/openai/v1/chat/completions", { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" }, body: JSON.stringify({ model: "meta-llama/llama-4-scout-17b-16e-instruct", temperature: 0, max_tokens: 3000, response_format: { type: "json_object" }, messages: [{ role: "system", content: prompt }, { role: "user", content: [{ type: "text", text: text || "Leia cuidadosamente as páginas anexadas." }, ...imageContent(images)] }] }) });
-  if (!response.ok) throw new Error(`Groq ${response.status}`);
+  const response = await providerFetch("https://api.groq.com/openai/v1/chat/completions", { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" }, body: JSON.stringify({ model: "meta-llama/llama-4-scout-17b-16e-instruct", temperature: 0, max_tokens: 3000, response_format: { type: "json_object" }, messages: [{ role: "system", content: prompt }, { role: "user", content: [{ type: "text", text: text || "Leia cuidadosamente as páginas anexadas." }, ...imageContent(images)] }] }) });
+  if (!response.ok) throw new Error(`Groq ${response.status}: ${(await response.text()).slice(0, 180)}`);
   const body = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
   const content = body.choices?.[0]?.message?.content;
   if (!content) throw new Error("Groq não retornou análise.");
@@ -50,8 +54,8 @@ async function analyzeWithGroq(key: string, images: PageImage[], text: string) {
 }
 
 async function analyzeWithOpenRouter(key: string, images: PageImage[], text: string) {
-  const response = await fetch("https://openrouter.ai/api/v1/chat/completions", { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", "HTTP-Referer": "https://wandesonmarcone.github.io/financeiro-pessoal/", "X-Title": "Fluxo - Finanças pessoais" }, body: JSON.stringify({ model: "openrouter/free", temperature: 0, max_tokens: 3000, response_format: { type: "json_object" }, messages: [{ role: "system", content: prompt }, { role: "user", content: [{ type: "text", text: text || "Leia cuidadosamente as páginas anexadas." }, ...imageContent(images)] }] }) });
-  if (!response.ok) throw new Error(`OpenRouter ${response.status}`);
+  const response = await providerFetch("https://openrouter.ai/api/v1/chat/completions", { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", "HTTP-Referer": "https://wandesonmarcone.github.io/financeiro-pessoal/", "X-Title": "Fluxo - Finanças pessoais" }, body: JSON.stringify({ model: "openrouter/free", temperature: 0, max_tokens: 3000, response_format: { type: "json_object" }, messages: [{ role: "system", content: prompt }, { role: "user", content: [{ type: "text", text: text || "Leia cuidadosamente as páginas anexadas." }, ...imageContent(images)] }] }) });
+  if (!response.ok) throw new Error(`OpenRouter ${response.status}: ${(await response.text()).slice(0, 180)}`);
   const body = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
   const content = body.choices?.[0]?.message?.content;
   if (!content) throw new Error("OpenRouter não retornou análise.");
@@ -102,6 +106,8 @@ Deno.serve(async (req) => {
     return json({ document_id, status: "review", extracted_data: extracted });
   } catch (error) {
     console.error("Document analysis error", error instanceof Error ? error.message : "unknown");
-    return json({ error: "Não foi possível analisar o documento.", code: "analysis_failed" }, 500);
+    const detail = error instanceof Error ? error.message : "erro desconhecido";
+    console.error("Document analysis error", detail);
+    return json({ error: "Não foi possível analisar o documento.", code: "analysis_failed", detail }, 502);
   }
 });
