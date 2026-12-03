@@ -5,6 +5,7 @@ import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker;
 
 export type FluxTransaction = { id?: string; user_id: string; account_id?: string | null; category_id?: string | null; kind: 'income' | 'expense' | 'transfer'; description: string; amount_cents: number; occurred_on: string; source?: 'manual' | 'ofx' | 'csv' | 'email' | 'document'; external_key?: string | null; notes?: string | null };
+export type FluxAlias = { id?: string; user_id: string; raw_description: string; alias: string; installment_current?: number | null; installment_total?: number | null };
 export type FluxAccount = { id?: string; user_id: string; name: string; institution?: string | null; account_type?: 'checking' | 'savings' | 'wallet' | 'cash' | 'other'; opening_balance_cents?: number; active?: boolean };
 export type FluxCategory = { id?: string; user_id: string; name: string; kind: 'income' | 'expense'; parent_id?: string | null; slug?: string | null; color?: string | null; is_system?: boolean; sort_order?: number };
 export type FluxCreditCard = { id?: string; user_id: string; name: string; institution?: string | null; last_four?: string | null; limit_cents?: number; closing_day?: number | null; due_day?: number | null; active?: boolean };
@@ -87,6 +88,55 @@ export async function updateDocument(documentId: string, userId: string, patch: 
   const { data, error } = await fluxSupabase.from('flux_documents').update(patch).eq('id', documentId).eq('user_id', userId).select().single();
   if (error) throw error;
   return data as FluxDocument;
+}
+export async function listAliases(userId: string) {
+  if (!fluxSupabase) return [] as FluxAlias[];
+  const { data, error } = await fluxSupabase.from('flux_document_aliases').select('*').eq('user_id', userId);
+  if (error) throw error; return (data ?? []) as FluxAlias[];
+}
+export async function saveAlias(alias: FluxAlias) {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const { data, error } = await fluxSupabase.from('flux_document_aliases').upsert(alias, { onConflict: 'user_id,raw_description' }).select().single();
+  if (error) throw error; return data as FluxAlias;
+}
+export async function importDocumentTransactions(document: FluxDocument, categories: FluxCategory[], aliases: FluxAlias[]) {
+  if (!fluxSupabase || !document.id) throw new Error('Documento ou Supabase indisponível.');
+  const data = document.extracted_data ?? {};
+  const kind = String(data.document_kind ?? '');
+  const categoryByName = (value: unknown) => {
+    if (typeof value !== 'string') return document.category_id ?? null;
+    const normalized = value.toLowerCase();
+    return categories.find(item => item.id === document.subcategory_id || item.id === document.category_id || item.name.toLowerCase() === normalized || normalized.includes(item.name.toLowerCase()))?.id ?? document.subcategory_id ?? document.category_id ?? null;
+  };
+  const items: Array<Record<string, unknown>> = Array.isArray(data.transactions) ? data.transactions as Array<Record<string, unknown>> : [];
+  const rows: FluxTransaction[] = [];
+  if (items.length) for (const item of items) {
+    const amount = Number(item.amount_cents);
+    const date = typeof item.date === 'string' && item.date ? item.date : (document.period_end ?? document.document_month ?? new Date().toISOString().slice(0, 10));
+    if (!Number.isFinite(amount) || amount <= 0) continue;
+    const raw = String(item.raw_description ?? item.description ?? item.complement ?? 'Movimentação');
+    const alias = aliases.find(entry => entry.raw_description === raw);
+    const description = alias?.alias || String(item.description ?? item.complement ?? raw);
+    const sourceKey = `${document.id}|${date}|${raw.trim().toLowerCase()}|${Math.round(amount)}`;
+    const normalizedKind = String(item.kind ?? '').toLowerCase();
+    rows.push({ user_id: document.user_id, account_id: document.account_id ?? null, category_id: categoryByName(item.suggested_category), kind: normalizedKind.includes('transfer') || normalizedKind.includes('transferência') ? 'transfer' : normalizedKind.includes('income') || normalizedKind.includes('entrada') || normalizedKind.includes('receita') ? 'income' : 'expense', description, amount_cents: Math.round(amount), occurred_on: date, source: 'document', external_key: sourceKey, notes: document.credit_card_id ? `Cartão: ${document.credit_card_id}` : `Documento: ${document.file_name}` });
+  } else if (kind === 'utility_bill' || kind === 'payslip' || kind === 'receipt') {
+    const amount = kind === 'payslip' ? Number(data.net_cents ?? data.amount_cents) : Number(data.amount_cents ?? document.amount_cents);
+    if (Number.isFinite(amount) && amount > 0) {
+      const date = String(data.due_on ?? document.period_end ?? document.document_month ?? new Date().toISOString().slice(0, 10));
+      rows.push({ user_id: document.user_id, account_id: document.account_id ?? null, category_id: categoryByName(kind === 'payslip' ? 'Salário' : undefined), kind: kind === 'payslip' ? 'income' : 'expense', description: kind === 'payslip' ? 'Salário líquido' : String(data.institution ?? document.institution ?? 'Conta'), amount_cents: Math.round(amount), occurred_on: date, source: 'document', external_key: `${document.id}|${date}|${kind}|${Math.round(amount)}`, notes: `Documento: ${document.file_name}` });
+    }
+  }
+  if (!rows.length) throw new Error('Nenhum lançamento importável foi encontrado.');
+  const keys = rows.map(row => row.external_key).filter(Boolean) as string[];
+  const { data: existing, error: existingError } = await fluxSupabase.from('flux_transactions').select('external_key').eq('user_id', document.user_id).in('external_key', keys);
+  if (existingError) throw existingError;
+  const seen = new Set((existing ?? []).map(row => row.external_key));
+  const pending = rows.filter(row => !seen.has(row.external_key));
+  if (pending.length) { const { error } = await fluxSupabase.from('flux_transactions').insert(pending); if (error) throw error; }
+  const { error: docError } = await fluxSupabase.from('flux_documents').update({ status: 'linked' }).eq('id', document.id).eq('user_id', document.user_id);
+  if (docError) throw docError;
+  return { inserted: pending.length, skipped: rows.length - pending.length };
 }
 
 type PendingUpload = { file: File; metadata: DocumentUploadMetadata; userId: string };
