@@ -119,15 +119,24 @@ async function appendSheetRows(token: string, spreadsheetId: string, month: stri
   const spreadsheet = await (await googleApi(`/sheets/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties`, token)).json() as { sheets?: Array<{ properties?: { title?: string } }> };
   const exists = spreadsheet.sheets?.some(sheet => sheet.properties?.title === month);
   if (!exists) await googleApi(`/sheets/v4/spreadsheets/${spreadsheetId}:batchUpdate`, token, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ requests: [{ addSheet: { properties: { title: month } } }] }) });
-  const range = `'${month.replace(/'/g, "''")}'!A:K`;
+  const range = `'${month.replace(/'/g, "''")}'!A:L`;
   const valuesResponse = await googleApi(`/sheets/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(range)}?majorDimension=ROWS`, token);
   const existingRows = (await valuesResponse.json() as { values?: unknown[][] }).values ?? [];
-  if (!existingRows.length) await googleApi(`/sheets/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${month}'!A1:K1`)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`, token, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ values: [["ID do documento", "Data", "Tipo", "Arquivo", "Instituição", "Valor (centavos)", "Vencimento", "Movimentações", "Compromissos", "Drive", "Status"]] }) });
-  const documentId = String(document.id); if (existingRows.some(row => String(row[0] ?? "") === documentId)) return;
-  const transactions = Array.isArray(extracted.transactions) ? extracted.transactions.length : 0;
-  const future = Array.isArray(extracted.future_commitments) ? extracted.future_commitments.length : 0;
-  const values = [[documentId, String(document.document_month ?? "").slice(0, 10), String(extracted.document_kind ?? document.document_type ?? "unknown"), String(document.file_name ?? ""), String(extracted.institution ?? ""), String(extracted.amount_cents ?? document.amount_cents ?? ""), String(extracted.due_on ?? document.due_on ?? ""), transactions, future, driveUrl, "revisão"]];
-  await googleApi(`/sheets/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${month}'!A:K`)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`, token, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ values }) });
+  if (!existingRows.length) await googleApi(`/sheets/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${month}'!A1:L1`)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`, token, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ values: [["Banco/Instituição", "Mês", "Tipo de documento", "Data", "Descrição", "Movimento", "Valor (centavos)", "Categoria", "Parcela", "Documento", "Drive", "Chave"]] }) });
+  const documentId = String(document.id);
+  const bank = String(extracted.institution ?? document.institution ?? "Não informado");
+  const kind = String(extracted.document_kind ?? document.document_type ?? "unknown");
+  const transactions = Array.isArray(extracted.transactions) ? extracted.transactions as Array<Record<string, unknown>> : [];
+  const future = Array.isArray(extracted.future_commitments) ? extracted.future_commitments as Array<Record<string, unknown>> : [];
+  const rows = transactions.length ? transactions.map((item, index) => {
+    const installment = item.installment && typeof item.installment === "object" ? `${String((item.installment as Record<string, unknown>).current ?? "?")}/${String((item.installment as Record<string, unknown>).total ?? "?")}` : "";
+    const key = `${documentId}|${String(item.external_key ?? `${item.date ?? ""}|${item.description ?? ""}|${item.amount_cents ?? ""}|${index}`)}`;
+    return [bank, String(document.document_month ?? "").slice(0, 7), kind, String(item.date ?? ""), String(item.description ?? item.complement ?? ""), String(item.kind ?? ""), String(item.amount_cents ?? ""), String(item.suggested_category ?? item.category ?? ""), installment, String(document.file_name ?? ""), driveUrl, key];
+  }) : [[bank, String(document.document_month ?? "").slice(0, 7), kind, String(extracted.due_on ?? document.due_on ?? ""), String(document.file_name ?? ""), "documento", String(extracted.amount_cents ?? document.amount_cents ?? ""), "", future.length ? `${future.length} compromissos futuros` : "", String(document.file_name ?? ""), driveUrl, `${documentId}|documento`]];
+  const existingKeys = new Set(existingRows.map(row => String(row[11] ?? "")));
+  const pending = rows.filter(row => !existingKeys.has(String(row[11] ?? "")));
+  if (!pending.length) return;
+  await googleApi(`/sheets/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${month}'!A:L`)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`, token, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ values: pending }) });
 }
 async function syncDocumentToGoogle(document: Record<string, unknown>, extracted: Record<string, unknown>, bytes: Uint8Array) {
   const root = Deno.env.get("GOOGLE_DRIVE_FOLDER_ID");
@@ -151,7 +160,9 @@ function parseWorkbook(bytes: Uint8Array) {
     const complement = clean(cell(row, ["Descrição Complementar", "Descricao Complementar", "Complemento", "Detalhe"]));
     const date = dateValue(cell(row, ["Data", "Data do lançamento", "Data lançamento", "Data movimentação", "Data movimento"]));
     const rawAmount = cell(row, ["Valor", "Valor do lançamento", "Valor lançamento", "Valor (R$)", "Valor R$", "Montante"]);
-    const amount = cents(rawAmount);
+    // Bancos frequentemente exportam a planilha com o valor numérico já em centavos.
+    // Strings formatadas continuam sendo convertidas de reais para centavos.
+    const amount = typeof rawAmount === "number" && Number.isFinite(rawAmount) ? Math.abs(Math.round(rawAmount)) : cents(rawAmount);
     const rawText = String(rawAmount ?? "");
     const numericAmount = amount === null ? null : amount;
     const internal = /pix enviado/i.test(description) && /wandeson marcone/i.test(complement);
@@ -160,10 +171,11 @@ function parseWorkbook(bytes: Uint8Array) {
   });
   const validRows = transactions.filter(item => item.date || item.description || item.amount_cents !== null);
   const invalidAmountRows = validRows.filter(item => item.amount_cents === null).length;
-  return { document_kind: "bank_statement", parser: "xlsx", row_count: validRows.length, transactions: validRows, review_required: true, fields_confidence: invalidAmountRows > 0 ? "low" : "medium", review_notes: invalidAmountRows > 0 ? [`${invalidAmountRows} linha(s) não possuem valor numérico identificável e foram mantidas para conferência.`] : [], import_policy: "Never create transactions until the user confirms the preview; use external_key for deduplication." };
+  const dates = validRows.map(item => item.date).filter(Boolean).sort();
+  return { document_kind: "bank_statement", parser: "xlsx", period_start: dates[0] ?? null, period_end: dates.at(-1) ?? null, row_count: validRows.length, transactions: validRows, review_required: true, fields_confidence: invalidAmountRows > 0 ? "low" : "medium", review_notes: invalidAmountRows > 0 ? [`${invalidAmountRows} linha(s) não possuem valor numérico identificável e foram mantidas para conferência.`] : [], import_policy: "Never create transactions until the user confirms the preview; use external_key for deduplication." };
 }
 
-const prompt = `Analise este documento financeiro brasileiro. Retorne apenas JSON válido. Identifique o tipo do documento e extraia somente informações legíveis. Para fatura de cartão, extraia cada compra separadamente, incluindo descrição, data, valor, parcela atual e total de parcelas quando houver. Para contracheque, extraia bruto, descontos, líquido e itens. Para conta, extraia valor, vencimento, consumo e unidade de medida. Para extrato, extraia cada linha e marque transferências entre contas do próprio titular como transfer. Nunca invente dados. Estrutura: {document_kind, institution, statement_total_cents, amount_cents, due_on, gross_cents, deductions_cents, net_cents, transactions:[{date,description,amount_cents,kind,installment_current,installment_total}], future_commitments:[{description,amount_cents,remaining_occurrences,frequency}], fields_confidence, review_notes}. Valores em centavos inteiros.`;
+const prompt = `Analise este documento financeiro brasileiro. Retorne apenas JSON válido e em português nos textos. O tipo informado pelo usuário deve ser respeitado. Nunca invente dados: se algo estiver ilegível, use null e reduza a confiança. Para fatura de cartão, extraia cada compra separadamente, normalize nomes óbvios somente quando houver evidência, inclua data, valor, parcela atual e total de parcelas, e marque possíveis divergências com confidence low. Para contracheque militar, extraia mês de referência, bruto, líquido, total de descontos, adicional de férias, décimo terceiro/parcela de Natal e cada desconto individual (descrição e valor). Para conta de energia, extraia instituição, valor, vencimento, consumo_kwh, leitura atual, leitura anterior e percentual de economia quando houver. Para extrato, extraia período de cobertura, banco, cada linha, valor exato em reais convertido para centavos, e marque transferências entre contas do próprio titular como transfer. Estrutura: {document_kind, institution, period_start, period_end, statement_total_cents, amount_cents, due_on, consumption_kwh, current_reading, previous_reading, savings_percent, gross_cents, deductions_cents, net_cents, vacation_cents, thirteenth_salary_cents, payroll_items:[{description,amount_cents}], transactions:[{date,description,amount_cents,kind,installment_current,installment_total,confidence}], future_commitments:[{description,amount_cents,remaining_occurrences,frequency}], fields_confidence, review_notes}. Valores em centavos inteiros.`;
 
 function parseAiJson(value: string) {
   const fenced = value.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
@@ -210,7 +222,14 @@ function parseLocally(text: string, fileName: string, providerErrors: string[]) 
   const amounts = parseMoneyCandidates(text);
   const dates = [...text.matchAll(/\b(\d{2})[\/.-](\d{2})[\/.-](\d{4})\b/g)].map(match => `${match[3]}-${match[2]}-${match[1]}`);
   const documentKind = /cart[aã]o|fatura|mastercard|visa|elo/.test(normalized) ? "credit_card_statement" : /contracheque|sal[aá]rio|proventos/.test(normalized) ? "payslip" : /cemig|energia|kwh|quilowatt/.test(normalized) ? "utility_bill" : /extrato|saldo|pix|ag[eê]ncia/.test(normalized) ? "bank_statement" : "unknown";
-  const result: Record<string, unknown> = { document_kind: documentKind, parser: "local-rules", ai_provider: "none", statement_total_cents: amounts.length ? Math.max(...amounts) : null, amount_cents: amounts.length ? Math.max(...amounts) : null, due_on: dates[0] ?? null, transactions: [], future_commitments: [], fields_confidence: "low", review_notes: [`Análise local de contingência para ${fileName}. Nenhuma IA estava disponível.`, ...providerErrors], review_required: true };
+  const result: Record<string, unknown> = { document_kind: documentKind, parser: "local-rules", ai_provider: "none", statement_total_cents: amounts.length ? Math.max(...amounts) : null, amount_cents: amounts.length ? Math.max(...amounts) : null, due_on: dates[0] ?? null, transactions: [], future_commitments: [], fields_confidence: "low", review_notes: [`Leitura local concluída para ${fileName}.`, ...providerErrors], review_required: true };
+  if (documentKind === "payslip") {
+    const labeledAmount = (labels: string[]) => { const pattern = new RegExp(`(?:${labels.join("|")})[^R$0-9]{0,80}(?:R\\$\\s*)?([0-9.]+,[0-9]{2})`, "i"); const match = text.match(pattern); return match ? cents(match[1]) : null; };
+    result.gross_cents = labeledAmount(["bruto", "proventos", "total de proventos"]);
+    result.net_cents = labeledAmount(["líquido", "liquido", "líquido a receber", "liquido a receber"]);
+    result.deductions_cents = labeledAmount(["descontos", "total de descontos"]);
+    result.payroll_items = [...text.matchAll(/([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9 /.-]{3,50})\s+R\$\s*([0-9.]+,[0-9]{2})/g)].slice(0, 40).map(match => ({ description: clean(match[1]), amount_cents: cents(match[2]) }));
+  }
   if (!text.trim()) { result.parser = "safe-hold-no-ai"; result.review_notes = ["PDF escaneado retido para revisão manual: OCR local não identificou texto e as IAs estavam indisponíveis.", ...providerErrors]; }
   return result;
 }
@@ -268,7 +287,7 @@ Deno.serve(async (req) => {
       }
       extracted = { ...extracted, review_required: true, import_policy: "Never create transactions until the user confirms the preview; use external_key for deduplication.", temporary_images: { pages_sent: page_images.length, persisted: false, deleted_after_analysis: true } };
     }
-    extracted = normalizeDocumentKind(extracted, String(document.document_type ?? "unknown"));
+    extracted = { ...normalizeDocumentKind(extracted, String(document.document_type ?? "unknown")), institution: extracted.institution ?? document.institution ?? null, period_start: extracted.period_start ?? document.period_start ?? null, period_end: extracted.period_end ?? document.period_end ?? null };
     let googleSync: Record<string, unknown> = { status: "skipped", error: "Integração Google não configurada." };
     try {
       googleSync = await syncDocumentToGoogle(document as Record<string, unknown>, extracted, bytes);
