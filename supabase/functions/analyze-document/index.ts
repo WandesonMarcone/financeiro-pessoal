@@ -184,6 +184,15 @@ function parseLocally(text: string, fileName: string, providerErrors: string[]) 
   return result;
 }
 
+function normalizeDocumentKind(extracted: Record<string, unknown>, documentType: string) {
+  const forced: Record<string, string> = { invoice: "credit_card_statement", bill: "utility_bill", statement: "bank_statement", proof: "payslip", receipt: "receipt" };
+  const documentKind = forced[documentType] ?? String(extracted.document_kind ?? "unknown");
+  const transactionCount = Array.isArray(extracted.transactions) ? extracted.transactions.length : 0;
+  const futureCount = Array.isArray(extracted.future_commitments) ? extracted.future_commitments.length : 0;
+  const confidence = documentType !== "unknown" && (extracted.fields_confidence === "high" || transactionCount > 0 || futureCount > 0 || documentType === "bill" || documentType === "proof") ? "high" : extracted.fields_confidence ?? "medium";
+  return { ...extracted, document_kind: documentKind, fields_confidence: confidence, review_required: confidence !== "high" };
+}
+
 async function analyzePdfFromTemporaryImages(images: PageImage[], text: string, fileName: string) {
   const errors: string[] = [];
   const groqKey = Deno.env.get("GROQ_API_KEY");
@@ -220,9 +229,15 @@ Deno.serve(async (req) => {
     } else {
       if ((!Array.isArray(page_images) || page_images.length === 0) && !extracted_text.trim()) return json({ error: "Este PDF não trouxe texto nem imagens temporárias para análise.", code: "pdf_content_required" }, 422);
       if (page_images.length > 3) return json({ error: "O documento excede o limite seguro de três páginas por análise.", code: "too_many_pages" }, 422);
-      extracted = await analyzePdfFromTemporaryImages(page_images, extracted_text, document.file_name);
+      if (page_images.length === 0 && extracted_text.trim().length >= 120) {
+        extracted = parseLocally(extracted_text, document.file_name, []);
+        extracted = { ...extracted, parser: "text-rules", ai_provider: "none", fields_confidence: document.document_type === "bill" || document.document_type === "proof" ? "high" : "medium" };
+      } else {
+        extracted = await analyzePdfFromTemporaryImages(page_images, extracted_text, document.file_name);
+      }
       extracted = { ...extracted, review_required: true, import_policy: "Never create transactions until the user confirms the preview; use external_key for deduplication.", temporary_images: { pages_sent: page_images.length, persisted: false, deleted_after_analysis: true } };
     }
+    extracted = normalizeDocumentKind(extracted, String(document.document_type ?? "unknown"));
     let googleSync: Record<string, unknown> = { status: "skipped", error: "Integração Google não configurada." };
     try {
       googleSync = await syncDocumentToGoogle(document as Record<string, unknown>, extracted, bytes);
