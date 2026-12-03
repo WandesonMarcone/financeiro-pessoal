@@ -54,6 +54,11 @@ export async function saveDocument(document: FluxDocument) {
   const { data, error } = await fluxSupabase.from('flux_documents').insert(document).select().single();
   if (error) throw error; return data as FluxDocument;
 }
+export async function listDocuments(userId: string) {
+  if (!fluxSupabase) return [] as FluxDocument[];
+  const { data, error } = await fluxSupabase.from('flux_documents').select('*').eq('user_id', userId).order('created_at', { ascending: false });
+  if (error) throw error; return (data ?? []) as FluxDocument[];
+}
 export async function uploadDocument(userId: string, file: File) {
   if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
   const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
