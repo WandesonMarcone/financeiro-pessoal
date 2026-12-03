@@ -220,7 +220,7 @@ function normalizeDocumentKind(extracted: Record<string, unknown>, documentType:
   const documentKind = forced[documentType] ?? String(extracted.document_kind ?? "unknown");
   const transactionCount = Array.isArray(extracted.transactions) ? extracted.transactions.length : 0;
   const futureCount = Array.isArray(extracted.future_commitments) ? extracted.future_commitments.length : 0;
-  const confidence = documentType !== "unknown" && (extracted.fields_confidence === "high" || transactionCount > 0 || futureCount > 0 || documentType === "bill" || documentType === "proof") ? "high" : extracted.fields_confidence ?? "medium";
+  const confidence = documentType !== "unknown" && (extracted.fields_confidence === "high" || documentType === "bill") ? "high" : extracted.fields_confidence ?? "medium";
   return { ...extracted, document_kind: documentKind, fields_confidence: confidence, review_required: confidence !== "high" };
 }
 
