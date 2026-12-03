@@ -5,7 +5,32 @@ import * as XLSX from "npm:xlsx@0.18.5";
 const cors = { "Access-Control-Allow-Origin": "https://wandesonmarcone.github.io", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS", "Content-Type": "application/json" };
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: cors });
 const clean = (value: unknown) => String(value ?? "").replace(/Ã§/g, "ç").replace(/Ã£/g, "ã").replace(/Ã¡/g, "á").replace(/Ã©/g, "é").replace(/Ãª/g, "ê").replace(/Ã³/g, "ó").replace(/Ãº/g, "ú").replace(/Ã­/g, "í").replace(/Ã§/g, "ç").trim();
-const cents = (value: unknown) => Math.round(Math.abs(Number(String(value ?? "").replace(/\./g, "").replace(",", ".").replace(/[^0-9.-]/g, ""))) * 100);
+const cents = (value: unknown) => {
+  if (value === null || value === undefined || String(value).trim() === "") return null;
+  if (typeof value === "number" && Number.isFinite(value)) return Math.round(Math.abs(value) * 100);
+  const raw = String(value).trim();
+  const negative = raw.startsWith("-") || (raw.startsWith("(") && raw.endsWith(")"));
+  const normalized = raw.replace(/\s/g, "").replace(/\./g, "").replace(",", ".").replace(/[^0-9.]/g, "");
+  const number = Number(normalized);
+  return Number.isFinite(number) ? Math.round(Math.abs(number) * 100) : null;
+};
+const headerKey = (value: unknown) => clean(value).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+const cell = (row: Record<string, unknown>, names: string[]) => {
+  const wanted = names.map(headerKey);
+  const key = Object.keys(row).find(item => wanted.includes(headerKey(item)) || wanted.some(name => headerKey(item).includes(name)));
+  return key ? row[key] : null;
+};
+const dateValue = (value: unknown) => {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString().slice(0, 10);
+  if (typeof value === "number" && Number.isFinite(value)) {
+    const date = new Date(Date.UTC(1899, 11, 30) + value * 86400000);
+    return date.toISOString().slice(0, 10);
+  }
+  const raw = clean(value);
+  const br = raw.match(/^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{4})$/);
+  if (br) return `${br[3]}-${br[2].padStart(2, "0")}-${br[1].padStart(2, "0")}`;
+  return raw;
+};
 function base64(bytes: Uint8Array) { let text = ""; for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(text); }
 function fileData(type: string, bytes: Uint8Array) { return `data:${type || "application/octet-stream"};base64,${base64(bytes)}`; }
 
@@ -122,14 +147,20 @@ function parseWorkbook(bytes: Uint8Array) {
   const sheet = workbook.Sheets[workbook.SheetNames[0]];
   const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: null });
   const transactions = rows.map((row, index) => {
-    const description = clean(row["Descrição"] ?? row["Descricao"]);
-    const complement = clean(row["Descrição Complementar"] ?? row["Descricao Complementar"]);
-    const date = row["Data"] instanceof Date ? (row["Data"] as Date).toISOString().slice(0, 10) : clean(row["Data"]);
-    const amount = cents(row["Valor"]);
+    const description = clean(cell(row, ["Descrição", "Descricao", "Histórico", "Historico", "Lançamento", "Lancamento", "Operação", "Operacao"]));
+    const complement = clean(cell(row, ["Descrição Complementar", "Descricao Complementar", "Complemento", "Detalhe"]));
+    const date = dateValue(cell(row, ["Data", "Data do lançamento", "Data lançamento", "Data movimentação", "Data movimento"]));
+    const rawAmount = cell(row, ["Valor", "Valor do lançamento", "Valor lançamento", "Valor (R$)", "Valor R$", "Montante"]);
+    const amount = cents(rawAmount);
+    const rawText = String(rawAmount ?? "");
+    const numericAmount = amount === null ? null : amount;
     const internal = /pix enviado/i.test(description) && /wandeson marcone/i.test(complement);
-    return { external_key: `${date}|${description}|${complement}|${amount}|${index}`, date, description, complement, amount_cents: amount, kind: internal ? "transfer" : amount && String(row["Valor"]).includes("-") ? "expense" : "income", suggested_category: internal ? "Transferência interna" : clean(row["Sub-Categoria"] ?? row["Categoria"]) };
+    const kind = internal ? "transfer" : /-/.test(rawText) ? "expense" : "income";
+    return { external_key: `${date}|${description}|${complement}|${numericAmount ?? ""}|${index}`, date, description, complement, amount_cents: numericAmount, kind, suggested_category: internal ? "Transferência interna" : clean(cell(row, ["Sub-Categoria", "Subcategoria", "Categoria", "Classificação", "Classificacao"])) };
   });
-  return { document_kind: "bank_statement", parser: "xlsx", row_count: transactions.length, transactions, review_required: true, import_policy: "Never create transactions until the user confirms the preview; use external_key for deduplication." };
+  const validRows = transactions.filter(item => item.date || item.description || item.amount_cents !== null);
+  const invalidAmountRows = validRows.filter(item => item.amount_cents === null).length;
+  return { document_kind: "bank_statement", parser: "xlsx", row_count: validRows.length, transactions: validRows, review_required: true, fields_confidence: invalidAmountRows > 0 ? "low" : "medium", review_notes: invalidAmountRows > 0 ? [`${invalidAmountRows} linha(s) não possuem valor numérico identificável e foram mantidas para conferência.`] : [], import_policy: "Never create transactions until the user confirms the preview; use external_key for deduplication." };
 }
 
 const prompt = `Analise este documento financeiro brasileiro. Retorne apenas JSON válido. Identifique o tipo do documento e extraia somente informações legíveis. Para fatura de cartão, extraia cada compra separadamente, incluindo descrição, data, valor, parcela atual e total de parcelas quando houver. Para contracheque, extraia bruto, descontos, líquido e itens. Para conta, extraia valor, vencimento, consumo e unidade de medida. Para extrato, extraia cada linha e marque transferências entre contas do próprio titular como transfer. Nunca invente dados. Estrutura: {document_kind, institution, statement_total_cents, amount_cents, due_on, gross_cents, deductions_cents, net_cents, transactions:[{date,description,amount_cents,kind,installment_current,installment_total}], future_commitments:[{description,amount_cents,remaining_occurrences,frequency}], fields_confidence, review_notes}. Valores em centavos inteiros.`;
