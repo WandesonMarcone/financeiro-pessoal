@@ -62,7 +62,21 @@ async function analyzeWithOpenRouter(key: string, images: PageImage[], text: str
   return parseAiJson(content);
 }
 
-async function analyzePdfFromTemporaryImages(images: PageImage[], text: string) {
+function parseMoneyCandidates(text: string) {
+  return [...text.matchAll(/R\$?\s*([0-9]{1,3}(?:\.[0-9]{3})*,[0-9]{2})/gi)].map(match => cents(match[1])).filter(value => value > 0);
+}
+
+function parseLocally(text: string, fileName: string, providerErrors: string[]) {
+  const normalized = text.toLowerCase();
+  const amounts = parseMoneyCandidates(text);
+  const dates = [...text.matchAll(/\b(\d{2})[\/.-](\d{2})[\/.-](\d{4})\b/g)].map(match => `${match[3]}-${match[2]}-${match[1]}`);
+  const documentKind = /cart[aã]o|fatura|mastercard|visa|elo/.test(normalized) ? "credit_card_statement" : /contracheque|sal[aá]rio|proventos/.test(normalized) ? "payslip" : /cemig|energia|kwh|quilowatt/.test(normalized) ? "utility_bill" : /extrato|saldo|pix|ag[eê]ncia/.test(normalized) ? "bank_statement" : "unknown";
+  const result: Record<string, unknown> = { document_kind: documentKind, parser: "local-rules", ai_provider: "none", statement_total_cents: amounts.length ? Math.max(...amounts) : null, amount_cents: amounts.length ? Math.max(...amounts) : null, due_on: dates[0] ?? null, transactions: [], future_commitments: [], fields_confidence: "low", review_notes: [`Análise local de contingência para ${fileName}. Nenhuma IA estava disponível.`, ...providerErrors], review_required: true };
+  if (!text.trim()) { result.parser = "safe-hold-no-ai"; result.review_notes = ["PDF escaneado retido para revisão manual: OCR local não identificou texto e as IAs estavam indisponíveis.", ...providerErrors]; }
+  return result;
+}
+
+async function analyzePdfFromTemporaryImages(images: PageImage[], text: string, fileName: string) {
   const errors: string[] = [];
   const groqKey = Deno.env.get("GROQ_API_KEY");
   if (groqKey) {
@@ -72,7 +86,7 @@ async function analyzePdfFromTemporaryImages(images: PageImage[], text: string) 
   if (routerKey) {
     try { return { ...(await analyzeWithOpenRouter(routerKey, images, text)), ai_provider: "openrouter-free", parser: "pdfjs-temporary-images" }; } catch (error) { errors.push(error instanceof Error ? error.message : "OpenRouter indisponível"); }
   }
-  throw new Error(errors.join("; ") || "Nenhuma IA gratuita está configurada.");
+  return parseLocally(text, fileName, errors.length ? errors : ["Nenhuma IA gratuita está configurada."]);
 }
 
 Deno.serve(async (req) => {
@@ -98,7 +112,7 @@ Deno.serve(async (req) => {
     } else {
       if ((!Array.isArray(page_images) || page_images.length === 0) && !extracted_text.trim()) return json({ error: "Este PDF não trouxe texto nem imagens temporárias para análise.", code: "pdf_content_required" }, 422);
       if (page_images.length > 3) return json({ error: "O documento excede o limite seguro de três páginas por análise.", code: "too_many_pages" }, 422);
-      extracted = await analyzePdfFromTemporaryImages(page_images, extracted_text);
+      extracted = await analyzePdfFromTemporaryImages(page_images, extracted_text, document.file_name);
       extracted = { ...extracted, review_required: true, import_policy: "Never create transactions until the user confirms the preview; use external_key for deduplication.", temporary_images: { pages_sent: page_images.length, persisted: false, deleted_after_analysis: true } };
     }
     const { error: updateError } = await client.from("flux_documents").update({ extracted_data: extracted, status: "review" }).eq("id", document_id).eq("user_id", user.id);
