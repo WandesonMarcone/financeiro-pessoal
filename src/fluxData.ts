@@ -1,4 +1,8 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker;
 
 export type FluxTransaction = { id?: string; user_id: string; account_id?: string | null; category_id?: string | null; kind: 'income' | 'expense' | 'transfer'; description: string; amount_cents: number; occurred_on: string; source?: 'manual' | 'ofx' | 'csv' | 'email' | 'document'; external_key?: string | null; notes?: string | null };
 export type FluxAccount = { id?: string; user_id: string; name: string; institution?: string | null; account_type?: 'checking' | 'savings' | 'wallet' | 'cash' | 'other'; opening_balance_cents?: number; active?: boolean };
@@ -67,9 +71,48 @@ export async function uploadDocument(userId: string, file: File) {
   if (uploadError) throw uploadError;
   return saveDocument({ user_id: userId, source: 'upload', file_name: file.name, mime_type: file.type || null, storage_path: storagePath, status: 'review' });
 }
-export async function analyzeDocument(documentId: string) {
+export async function downloadDocument(document: FluxDocument) {
+  if (!fluxSupabase || !document.storage_path) throw new Error('Arquivo privado não encontrado.');
+  const { data, error } = await fluxSupabase.storage.from('flux-financial-documents').download(document.storage_path);
+  if (error || !data) throw error ?? new Error('Não foi possível baixar o arquivo privado.');
+  return new File([data], document.file_name, { type: document.mime_type ?? data.type ?? 'application/octet-stream' });
+}
+export type PdfAnalysisInput = { extracted_text: string; page_images: Array<{ page: number; data_url: string }> };
+
+export async function preparePdfForAnalysis(file: File): Promise<PdfAnalysisInput> {
+  const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+  const texts: string[] = [];
+  const pages: Array<{ page: number; data_url: string }> = [];
+  const pageCount = Math.min(pdf.numPages, 3);
+  for (let index = 1; index <= pageCount; index += 1) {
+    const page = await pdf.getPage(index);
+    const content = await page.getTextContent();
+    texts.push(content.items.map(item => 'str' in item ? item.str : '').join(' '));
+  }
+  const extracted_text = texts.join('\n').replace(/\s+/g, ' ').trim();
+  if (extracted_text.length < 120) {
+    for (let index = 1; index <= pageCount; index += 1) {
+      const page = await pdf.getPage(index);
+      const baseViewport = page.getViewport({ scale: 1 });
+      const scale = Math.min(2, 1600 / baseViewport.width);
+      const viewport = page.getViewport({ scale });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.ceil(viewport.width);
+      canvas.height = Math.ceil(viewport.height);
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('Não foi possível preparar a página do PDF.');
+      await page.render({ canvasContext: context, viewport }).promise;
+      pages.push({ page: index, data_url: canvas.toDataURL('image/jpeg', 0.78) });
+      canvas.width = 1;
+      canvas.height = 1;
+    }
+  }
+  return { extracted_text, page_images: pages };
+}
+
+export async function analyzeDocument(documentId: string, input?: PdfAnalysisInput) {
   if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
-  const { data, error } = await fluxSupabase.functions.invoke('analyze-document', { body: { document_id: documentId } });
+  const { data, error } = await fluxSupabase.functions.invoke('analyze-document', { body: { document_id: documentId, ...(input ?? {}) } });
   if (error) throw error;
   return data as { document_id: string; status: 'review'; extracted_data: Record<string, unknown> };
 }

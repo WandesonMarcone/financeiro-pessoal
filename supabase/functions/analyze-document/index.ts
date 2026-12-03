@@ -26,12 +26,49 @@ function parseWorkbook(bytes: Uint8Array) {
 
 const prompt = `Analise este documento financeiro brasileiro. Retorne apenas JSON válido. Identifique o tipo do documento e extraia somente informações legíveis. Para fatura de cartão, extraia cada compra separadamente, incluindo descrição, data, valor, parcela atual e total de parcelas quando houver. Para contracheque, extraia bruto, descontos, líquido e itens. Para conta, extraia valor, vencimento, consumo e unidade de medida. Para extrato, extraia cada linha e marque transferências entre contas do próprio titular como transfer. Nunca invente dados. Estrutura: {document_kind, institution, statement_total_cents, amount_cents, due_on, gross_cents, deductions_cents, net_cents, transactions:[{date,description,amount_cents,kind,installment_current,installment_total}], future_commitments:[{description,amount_cents,remaining_occurrences,frequency}], fields_confidence, review_notes}. Valores em centavos inteiros.`;
 
-async function analyzePdfWithOpenRouter(key: string, type: string, bytes: Uint8Array) {
-  const response = await fetch("https://openrouter.ai/api/v1/responses", { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", "HTTP-Referer": "https://wandesonmarcone.github.io/financeiro-pessoal/", "X-Title": "Fluxo - Finanças pessoais" }, body: JSON.stringify({ model: "openrouter/free", max_output_tokens: 3000, input: [{ role: "user", content: [{ type: "input_text", text: prompt }, { type: "input_file", filename: "document.pdf", file_data: fileData(type, bytes) }] }], text: { format: { type: "json_object" } } }) });
+function parseAiJson(value: string) {
+  const fenced = value.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+  const start = fenced.indexOf("{");
+  const end = fenced.lastIndexOf("}");
+  if (start < 0 || end <= start) throw new Error("A IA não retornou JSON válido.");
+  return JSON.parse(fenced.slice(start, end + 1));
+}
+
+type PageImage = { data_url: string; page: number };
+
+function imageContent(images: PageImage[]) {
+  return images.map(image => ({ type: "image_url", image_url: { url: image.data_url, detail: "high" } }));
+}
+
+async function analyzeWithGroq(key: string, images: PageImage[], text: string) {
+  const response = await fetch("https://api.groq.com/openai/v1/chat/completions", { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" }, body: JSON.stringify({ model: "meta-llama/llama-4-scout-17b-16e-instruct", temperature: 0, max_tokens: 3000, response_format: { type: "json_object" }, messages: [{ role: "system", content: prompt }, { role: "user", content: [{ type: "text", text: text || "Leia cuidadosamente as páginas anexadas." }, ...imageContent(images)] }] }) });
+  if (!response.ok) throw new Error(`Groq ${response.status}`);
+  const body = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
+  const content = body.choices?.[0]?.message?.content;
+  if (!content) throw new Error("Groq não retornou análise.");
+  return parseAiJson(content);
+}
+
+async function analyzeWithOpenRouter(key: string, images: PageImage[], text: string) {
+  const response = await fetch("https://openrouter.ai/api/v1/chat/completions", { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", "HTTP-Referer": "https://wandesonmarcone.github.io/financeiro-pessoal/", "X-Title": "Fluxo - Finanças pessoais" }, body: JSON.stringify({ model: "openrouter/free", temperature: 0, max_tokens: 3000, response_format: { type: "json_object" }, messages: [{ role: "system", content: prompt }, { role: "user", content: [{ type: "text", text: text || "Leia cuidadosamente as páginas anexadas." }, ...imageContent(images)] }] }) });
   if (!response.ok) throw new Error(`OpenRouter ${response.status}`);
-  const body = await response.json() as { output_text?: string };
-  if (!body.output_text) throw new Error("A IA não retornou análise.");
-  return JSON.parse(body.output_text);
+  const body = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
+  const content = body.choices?.[0]?.message?.content;
+  if (!content) throw new Error("OpenRouter não retornou análise.");
+  return parseAiJson(content);
+}
+
+async function analyzePdfFromTemporaryImages(images: PageImage[], text: string) {
+  const errors: string[] = [];
+  const groqKey = Deno.env.get("GROQ_API_KEY");
+  if (groqKey) {
+    try { return { ...(await analyzeWithGroq(groqKey, images, text)), ai_provider: "groq", parser: "pdfjs-temporary-images" }; } catch (error) { errors.push(error instanceof Error ? error.message : "Groq indisponível"); }
+  }
+  const routerKey = Deno.env.get("OPENROUTER_API_KEY");
+  if (routerKey) {
+    try { return { ...(await analyzeWithOpenRouter(routerKey, images, text)), ai_provider: "openrouter-free", parser: "pdfjs-temporary-images" }; } catch (error) { errors.push(error instanceof Error ? error.message : "OpenRouter indisponível"); }
+  }
+  throw new Error(errors.join("; ") || "Nenhuma IA gratuita está configurada.");
 }
 
 Deno.serve(async (req) => {
@@ -44,7 +81,7 @@ Deno.serve(async (req) => {
     const client = createClient(Deno.env.get("SUPABASE_URL")!, keys.default ?? Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: authorization } } });
     const { data: { user }, error: userError } = await client.auth.getUser();
     if (userError || !user) return json({ error: "Sessão inválida." }, 401);
-    const { document_id } = await req.json() as { document_id?: string };
+    const { document_id, page_images = [], extracted_text = "" } = await req.json() as { document_id?: string; page_images?: PageImage[]; extracted_text?: string };
     if (!document_id) return json({ error: "Documento não informado." }, 400);
     const { data: document, error: documentError } = await client.from("flux_documents").select("*").eq("id", document_id).eq("user_id", user.id).single();
     if (documentError || !document?.storage_path) return json({ error: "Documento não encontrado." }, 404);
@@ -55,10 +92,10 @@ Deno.serve(async (req) => {
     if ((document.mime_type ?? "").includes("spreadsheet") || document.file_name.toLowerCase().endsWith(".xlsx")) {
       extracted = parseWorkbook(bytes);
     } else {
-      const key = Deno.env.get("OPENROUTER_API_KEY");
-      if (!key) return json({ error: "A variável OPENROUTER_API_KEY não está configurada para análise de PDF.", code: "ai_unavailable" }, 503);
-      extracted = await analyzePdfWithOpenRouter(key, document.mime_type ?? "application/pdf", bytes);
-      extracted = { ...extracted, parser: "openrouter-vision", review_required: true, import_policy: "Never create transactions until the user confirms the preview; use external_key for deduplication." };
+      if ((!Array.isArray(page_images) || page_images.length === 0) && !extracted_text.trim()) return json({ error: "Este PDF não trouxe texto nem imagens temporárias para análise.", code: "pdf_content_required" }, 422);
+      if (page_images.length > 3) return json({ error: "O documento excede o limite seguro de três páginas por análise.", code: "too_many_pages" }, 422);
+      extracted = await analyzePdfFromTemporaryImages(page_images, extracted_text);
+      extracted = { ...extracted, review_required: true, import_policy: "Never create transactions until the user confirms the preview; use external_key for deduplication.", temporary_images: { pages_sent: page_images.length, persisted: false, deleted_after_analysis: true } };
     }
     const { error: updateError } = await client.from("flux_documents").update({ extracted_data: extracted, status: "review" }).eq("id", document_id).eq("user_id", user.id);
     if (updateError) throw updateError;
