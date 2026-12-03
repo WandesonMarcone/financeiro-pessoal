@@ -24,6 +24,8 @@ function pemBytes(pem: string) {
 async function googleAccessToken() {
   const account = googleJson();
   if (!account?.client_email || !account.private_key) throw new Error("Credenciais da conta de serviço não configuradas.");
+  const configuredEmail = Deno.env.get("GOOGLE_SERVICE_ACCOUNT_EMAIL");
+  if (configuredEmail && configuredEmail.trim() !== account.client_email.trim()) throw new Error("GOOGLE_SERVICE_ACCOUNT_EMAIL não corresponde ao client_email do JSON.");
   const header = utf8b64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
   const claim = utf8b64url(JSON.stringify({ iss: account.client_email, scope: "https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/spreadsheets", aud: "https://oauth2.googleapis.com/token", iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600 }));
   const data = `${header}.${claim}`;
