@@ -9,8 +9,10 @@ const cents = (value: unknown) => {
   if (value === null || value === undefined || String(value).trim() === "") return null;
   if (typeof value === "number" && Number.isFinite(value)) return Math.round(Math.abs(value) * 100);
   const raw = String(value).trim();
-  const negative = raw.startsWith("-") || (raw.startsWith("(") && raw.endsWith(")"));
-  const normalized = raw.replace(/\s/g, "").replace(/\./g, "").replace(",", ".").replace(/[^0-9.]/g, "");
+  const hasComma = raw.includes(",");
+  const normalized = hasComma
+    ? raw.replace(/\s/g, "").replace(/\./g, "").replace(",", ".").replace(/[^0-9.]/g, "")
+    : raw.replace(/\s/g, "").replace(/[^0-9.]/g, "");
   const number = Number(normalized);
   return Number.isFinite(number) ? Math.round(Math.abs(number) * 100) : null;
 };
@@ -172,7 +174,8 @@ function parseWorkbook(bytes: Uint8Array) {
   const validRows = transactions.filter(item => item.date || item.description || item.amount_cents !== null);
   const invalidAmountRows = validRows.filter(item => item.amount_cents === null).length;
   const dates = validRows.map(item => item.date).filter(Boolean).sort();
-  return { document_kind: "bank_statement", parser: "xlsx", period_start: dates[0] ?? null, period_end: dates.at(-1) ?? null, row_count: validRows.length, transactions: validRows, review_required: true, fields_confidence: invalidAmountRows > 0 ? "low" : "medium", review_notes: invalidAmountRows > 0 ? [`${invalidAmountRows} linha(s) não possuem valor numérico identificável e foram mantidas para conferência.`] : [], import_policy: "Never create transactions until the user confirms the preview; use external_key for deduplication." };
+  const institution = clean(cell(rows[0] ?? {}, ["Instituição", "Instituicao", "Banco"])) || null;
+  return { document_kind: "bank_statement", parser: "xlsx", institution, period_start: dates[0] ?? null, period_end: dates.at(-1) ?? null, row_count: validRows.length, transactions: validRows, review_required: true, fields_confidence: invalidAmountRows > 0 ? "low" : "medium", review_notes: invalidAmountRows > 0 ? [`${invalidAmountRows} linha(s) não possuem valor numérico identificável e foram mantidas para conferência.`] : [], import_policy: "Never create transactions until the user confirms the preview; use external_key for deduplication." };
 }
 
 const prompt = `Analise este documento financeiro brasileiro. Retorne apenas JSON válido e em português nos textos. O tipo informado pelo usuário deve ser respeitado. Nunca invente dados: se algo estiver ilegível, use null e reduza a confiança. Para fatura de cartão, extraia cada compra separadamente, normalize nomes óbvios somente quando houver evidência, inclua data, valor, parcela atual e total de parcelas, e marque possíveis divergências com confidence low. Para contracheque militar, extraia mês de referência, bruto, líquido, total de descontos, adicional de férias, décimo terceiro/parcela de Natal e cada desconto individual (descrição e valor). Para conta de energia, extraia instituição, valor, vencimento, consumo_kwh, leitura atual, leitura anterior e percentual de economia quando houver. Para extrato, extraia período de cobertura, banco, cada linha, valor exato em reais convertido para centavos, e marque transferências entre contas do próprio titular como transfer. Estrutura: {document_kind, institution, period_start, period_end, statement_total_cents, amount_cents, due_on, consumption_kwh, current_reading, previous_reading, savings_percent, gross_cents, deductions_cents, net_cents, vacation_cents, thirteenth_salary_cents, payroll_items:[{description,amount_cents}], transactions:[{date,description,amount_cents,kind,installment_current,installment_total,confidence}], future_commitments:[{description,amount_cents,remaining_occurrences,frequency}], fields_confidence, review_notes}. Valores em centavos inteiros.`;
@@ -298,7 +301,7 @@ Deno.serve(async (req) => {
       }
       extracted = { ...extracted, review_required: true, import_policy: "Never create transactions until the user confirms the preview; use external_key for deduplication.", temporary_images: { pages_sent: page_images.length, persisted: false, deleted_after_analysis: true } };
     }
-    extracted = { ...normalizeDocumentKind(extracted, String(document.document_type ?? "unknown")), institution: extracted.institution ?? document.institution ?? null, period_start: extracted.period_start ?? document.period_start ?? null, period_end: extracted.period_end ?? document.period_end ?? null };
+    extracted = { ...normalizeDocumentKind(extracted, String(document.document_type ?? "unknown")), institution: document.institution ?? extracted.institution ?? null, period_start: document.period_start ?? extracted.period_start ?? null, period_end: document.period_end ?? extracted.period_end ?? null };
     let googleSync: Record<string, unknown> = { status: "skipped", error: "Integração Google não configurada." };
     try {
       googleSync = await syncDocumentToGoogle(document as Record<string, unknown>, extracted, bytes);
