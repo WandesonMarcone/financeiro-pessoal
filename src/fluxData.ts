@@ -6,7 +6,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker;
 
 export type FluxTransaction = { id?: string; user_id: string; account_id?: string | null; category_id?: string | null; kind: 'income' | 'expense' | 'transfer'; description: string; amount_cents: number; occurred_on: string; source?: 'manual' | 'ofx' | 'csv' | 'email' | 'document'; external_key?: string | null; notes?: string | null };
 export type FluxAlias = { id?: string; user_id: string; raw_description: string; alias: string; installment_current?: number | null; installment_total?: number | null };
-export type FluxAccount = { id?: string; user_id: string; name: string; institution?: string | null; account_type?: 'checking' | 'savings' | 'wallet' | 'cash' | 'other'; opening_balance_cents?: number; active?: boolean };
+export type FluxAccount = { id?: string; user_id: string; name: string; institution?: string | null; pix_key?: string | null; account_type?: 'checking' | 'savings' | 'wallet' | 'cash' | 'other'; opening_balance_cents?: number; active?: boolean };
 export type FluxCategory = { id?: string; user_id: string; name: string; kind: 'income' | 'expense'; parent_id?: string | null; slug?: string | null; color?: string | null; is_system?: boolean; sort_order?: number };
 export type FluxCreditCard = { id?: string; user_id: string; name: string; institution?: string | null; last_four?: string | null; limit_cents?: number; closing_day?: number | null; due_day?: number | null; active?: boolean };
 export type FluxRecurring = { id?: string; user_id: string; account_id?: string | null; category_id?: string | null; kind: 'income' | 'expense'; description: string; amount_cents: number; frequency?: 'monthly' | 'yearly'; day_of_month?: number | null; next_due_on: string; variable_amount?: boolean; active?: boolean; notes?: string | null };
@@ -50,8 +50,14 @@ export async function saveAccount(account: FluxAccount) {
   const { data, error } = await fluxSupabase.from('flux_accounts').insert(account).select().single();
   if (error) throw error; return data as FluxAccount;
 }
+export async function updateAccount(accountId: string, userId: string, patch: Partial<Pick<FluxAccount, 'name' | 'institution' | 'pix_key' | 'account_type' | 'opening_balance_cents' | 'active'>>) {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const { data, error } = await fluxSupabase.from('flux_accounts').update(patch).eq('id', accountId).eq('user_id', userId).select().single();
+  if (error) throw error; return data as FluxAccount;
+}
 export async function listCreditCards(userId: string) { if (!fluxSupabase) return [] as FluxCreditCard[]; const { data, error } = await fluxSupabase.from('flux_credit_cards').select('*').eq('user_id', userId).eq('active', true).order('name'); if (error) throw error; return (data ?? []) as FluxCreditCard[]; }
 export async function saveCreditCard(card: FluxCreditCard) { if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.'); const { data, error } = await fluxSupabase.from('flux_credit_cards').insert(card).select().single(); if (error) throw error; return data as FluxCreditCard; }
+export async function updateCreditCard(cardId: string, userId: string, patch: Partial<Pick<FluxCreditCard, 'name' | 'institution' | 'last_four' | 'limit_cents' | 'closing_day' | 'due_day' | 'active'>>) { if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.'); const { data, error } = await fluxSupabase.from('flux_credit_cards').update(patch).eq('id', cardId).eq('user_id', userId).select().single(); if (error) throw error; return data as FluxCreditCard; }
 export async function listRecurring(userId: string) { if (!fluxSupabase) return [] as FluxRecurring[]; const { data, error } = await fluxSupabase.from('flux_recurring_transactions').select('*').eq('user_id', userId).eq('active', true).order('next_due_on'); if (error) throw error; return (data ?? []) as FluxRecurring[]; }
 export async function saveRecurring(item: FluxRecurring) { if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.'); const { data, error } = await fluxSupabase.from('flux_recurring_transactions').insert(item).select().single(); if (error) throw error; return data as FluxRecurring; }
 export async function saveDocument(document: FluxDocument) {
@@ -75,8 +81,16 @@ export async function uploadDocument(userId: string, file: File, metadata: Docum
   const { data: existing } = await fluxSupabase.from('flux_documents').select('*').eq('user_id', userId).eq('upload_fingerprint', fingerprint).maybeSingle();
   if (existing) return existing as FluxDocument;
   const [year, month] = metadata.document_month.split('-');
-  const cardName = metadata.document_type === 'invoice' ? (metadata.credit_card_name || 'Cartão') : '';
-  const generatedName = metadata.document_type === 'invoice' ? `Fatura ${cardName} ${monthLabel(metadata.document_month)}.pdf` : file.name;
+  const shortMonth = new Intl.DateTimeFormat('pt-BR', { month: 'short' }).format(new Date(`${metadata.document_month}-01T12:00:00`)).replace('.', '');
+  const shortYear = year.slice(-2);
+  const institution = metadata.institution || '';
+  const generatedName = metadata.document_type === 'invoice'
+    ? `Fatura ${institution || metadata.credit_card_name || 'Cartão'} ${shortMonth}/${shortYear}.pdf`
+    : metadata.document_type === 'bill'
+      ? `${institution || 'Conta'} ${shortMonth}/${shortYear}.pdf`
+      : metadata.document_type === 'statement'
+        ? `Extrato ${institution || 'bancário'} ${shortMonth}/${shortYear}${file.name.toLowerCase().endsWith('.xlsx') ? '.xlsx' : '.pdf'}`
+        : metadata.document_type === 'proof' ? `Contracheque ${shortMonth}/${shortYear}.pdf` : file.name;
   const safeName = safeSegment(generatedName);
   const storagePath = `${userId}/${year}/${month}/${crypto.randomUUID()}-${safeName}`;
   const { error: uploadError } = await fluxSupabase.storage.from('flux-financial-documents').upload(storagePath, file, { contentType: file.type || 'application/octet-stream', upsert: false });
