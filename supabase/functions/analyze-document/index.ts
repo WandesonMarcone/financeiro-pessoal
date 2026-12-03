@@ -26,9 +26,9 @@ function parseWorkbook(bytes: Uint8Array) {
 
 const prompt = `Analise este documento financeiro brasileiro. Retorne apenas JSON válido. Identifique o tipo do documento e extraia somente informações legíveis. Para fatura de cartão, extraia cada compra separadamente, incluindo descrição, data, valor, parcela atual e total de parcelas quando houver. Para contracheque, extraia bruto, descontos, líquido e itens. Para conta, extraia valor, vencimento, consumo e unidade de medida. Para extrato, extraia cada linha e marque transferências entre contas do próprio titular como transfer. Nunca invente dados. Estrutura: {document_kind, institution, statement_total_cents, amount_cents, due_on, gross_cents, deductions_cents, net_cents, transactions:[{date,description,amount_cents,kind,installment_current,installment_total}], future_commitments:[{description,amount_cents,remaining_occurrences,frequency}], fields_confidence, review_notes}. Valores em centavos inteiros.`;
 
-async function analyzePdfWithOpenAI(key: string, type: string, bytes: Uint8Array) {
-  const response = await fetch("https://api.openai.com/v1/responses", { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" }, body: JSON.stringify({ model: "gpt-4.1-mini", max_output_tokens: 3000, input: [{ role: "user", content: [{ type: "input_text", text: prompt }, { type: "input_file", filename: "document.pdf", file_data: fileData(type, bytes) }] }], text: { format: { type: "json_object" } } }) });
-  if (!response.ok) throw new Error(`OpenAI ${response.status}`);
+async function analyzePdfWithOpenRouter(key: string, type: string, bytes: Uint8Array) {
+  const response = await fetch("https://openrouter.ai/api/v1/responses", { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", "HTTP-Referer": "https://wandesonmarcone.github.io/financeiro-pessoal/", "X-Title": "Fluxo - Finanças pessoais" }, body: JSON.stringify({ model: "google/gemini-2.5-flash-lite", max_output_tokens: 3000, input: [{ role: "user", content: [{ type: "input_text", text: prompt }, { type: "input_file", filename: "document.pdf", file_data: fileData(type, bytes) }] }], text: { format: { type: "json_object" } } }) });
+  if (!response.ok) throw new Error(`OpenRouter ${response.status}`);
   const body = await response.json() as { output_text?: string };
   if (!body.output_text) throw new Error("A IA não retornou análise.");
   return JSON.parse(body.output_text);
@@ -55,10 +55,10 @@ Deno.serve(async (req) => {
     if ((document.mime_type ?? "").includes("spreadsheet") || document.file_name.toLowerCase().endsWith(".xlsx")) {
       extracted = parseWorkbook(bytes);
     } else {
-      const key = Deno.env.get("OPENAI_API_KEY");
-      if (!key) return json({ error: "A variável OPENAI_API_KEY não está configurada para análise de PDF.", code: "ai_unavailable" }, 503);
-      extracted = await analyzePdfWithOpenAI(key, document.mime_type ?? "application/pdf", bytes);
-      extracted = { ...extracted, parser: "openai-vision", review_required: true, import_policy: "Never create transactions until the user confirms the preview; use external_key for deduplication." };
+      const key = Deno.env.get("OPENROUTER_API_KEY");
+      if (!key) return json({ error: "A variável OPENROUTER_API_KEY não está configurada para análise de PDF.", code: "ai_unavailable" }, 503);
+      extracted = await analyzePdfWithOpenRouter(key, document.mime_type ?? "application/pdf", bytes);
+      extracted = { ...extracted, parser: "openrouter-vision", review_required: true, import_policy: "Never create transactions until the user confirms the preview; use external_key for deduplication." };
     }
     const { error: updateError } = await client.from("flux_documents").update({ extracted_data: extracted, status: "review" }).eq("id", document_id).eq("user_id", user.id);
     if (updateError) throw updateError;
