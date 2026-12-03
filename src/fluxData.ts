@@ -113,12 +113,6 @@ export async function preparePdfForAnalysis(file: File): Promise<PdfAnalysisInpu
 export async function analyzeDocument(documentId: string, input?: PdfAnalysisInput) {
   if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
   const { data, error } = await fluxSupabase.functions.invoke('analyze-document', { body: { document_id: documentId, ...(input ?? {}) } });
-  if (error) {
-    const context = (error as { context?: Response }).context;
-    if (context) {
-      try { const body = await context.clone().json() as { detail?: string; error?: string }; throw new Error(body.detail || body.error || error.message); } catch (contextError) { if (contextError instanceof Error && contextError.message !== error.message) throw contextError; }
-    }
-    throw error;
-  }
+  if (error) throw error;
   return data as { document_id: string; status: 'review'; extracted_data: Record<string, unknown> };
 }
