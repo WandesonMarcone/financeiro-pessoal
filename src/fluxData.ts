@@ -62,3 +62,9 @@ export async function uploadDocument(userId: string, file: File) {
   if (uploadError) throw uploadError;
   return saveDocument({ user_id: userId, source: 'upload', file_name: file.name, mime_type: file.type || null, storage_path: storagePath, status: 'review' });
 }
+export async function analyzeDocument(documentId: string) {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const { data, error } = await fluxSupabase.functions.invoke('analyze-document', { body: { document_id: documentId } });
+  if (error) throw error;
+  return data as { document_id: string; status: 'review'; extracted_data: Record<string, unknown> };
+}
