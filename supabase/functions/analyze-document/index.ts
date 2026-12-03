@@ -224,11 +224,22 @@ function parseLocally(text: string, fileName: string, providerErrors: string[]) 
   const documentKind = /cart[aã]o|fatura|mastercard|visa|elo/.test(normalized) ? "credit_card_statement" : /contracheque|sal[aá]rio|proventos/.test(normalized) ? "payslip" : /cemig|energia|kwh|quilowatt/.test(normalized) ? "utility_bill" : /extrato|saldo|pix|ag[eê]ncia/.test(normalized) ? "bank_statement" : "unknown";
   const result: Record<string, unknown> = { document_kind: documentKind, parser: "local-rules", ai_provider: "none", statement_total_cents: amounts.length ? Math.max(...amounts) : null, amount_cents: amounts.length ? Math.max(...amounts) : null, due_on: dates[0] ?? null, transactions: [], future_commitments: [], fields_confidence: "low", review_notes: [`Leitura local concluída para ${fileName}.`, ...providerErrors], review_required: true };
   if (documentKind === "payslip") {
-    const labeledAmount = (labels: string[]) => { const pattern = new RegExp(`(?:${labels.join("|")})[^R$0-9]{0,80}(?:R\\$\\s*)?([0-9.]+,[0-9]{2})`, "i"); const match = text.match(pattern); return match ? cents(match[1]) : null; };
-    result.gross_cents = labeledAmount(["bruto", "proventos", "total de proventos"]);
-    result.net_cents = labeledAmount(["líquido", "liquido", "líquido a receber", "liquido a receber"]);
-    result.deductions_cents = labeledAmount(["descontos", "total de descontos"]);
-    result.payroll_items = [...text.matchAll(/([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9 /.-]{3,50})\s+R\$\s*([0-9.]+,[0-9]{2})/g)].slice(0, 40).map(match => ({ description: clean(match[1]), amount_cents: cents(match[2]) }));
+    const moneyPattern = "([0-9]{1,3}(?:\\.[0-9]{3})*,[0-9]{2})";
+    const summaryAmounts = [...text.matchAll(new RegExp(`R\\$\\s*${moneyPattern}`, "gi"))].map(match => cents(match[1]));
+    const summary = summaryAmounts.slice(-3);
+    result.gross_cents = summary[0] ?? null;
+    result.deductions_cents = summary[1] ?? null;
+    result.net_cents = summary[2] ?? null;
+    const monthMatch = text.match(/MÊS\s+([A-ZÀ-ÿ]+)\s*\/\s*(\d{4})/i);
+    if (monthMatch) result.reference_month = `${monthMatch[1].toLowerCase()} / ${monthMatch[2]}`;
+    result.institution = /EXÉRCITO BRASILEIRO|CENTRO DE PAGAMENTO DO EXÉRCITO|CPEx/i.test(text) ? "Exército Brasileiro" : null;
+    const payrollItems = [...text.matchAll(new RegExp(`((?:NR|ND|DR)[0-9O]{2,6})\\s+([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9 /.*%'-]{2,80}?)\\s+${moneyPattern}`, "gi"))].map(match => { const code = match[1].replace(/O/g, "0").toUpperCase(); return { code, description: clean(match[2]), amount_cents: cents(match[3]), kind: /^NR/i.test(code) ? "income" : "expense" }; });
+    result.payroll_items = payrollItems;
+    result.thirteenth_salary_cents = payrollItems.filter(item => /adicional natal|décimo terceiro|decimo terceiro/i.test(item.description)).reduce((total, item) => total + item.amount_cents, 0) || null;
+    const vacation = payrollItems.find(item => /férias|ferias/i.test(item.description));
+    result.vacation_cents = vacation?.amount_cents ?? null;
+    result.amount_cents = result.net_cents;
+    if (result.gross_cents != null && result.net_cents != null && result.deductions_cents != null && payrollItems.length > 0) { result.fields_confidence = "high"; result.review_required = false; }
   }
   if (!text.trim()) { result.parser = "safe-hold-no-ai"; result.review_notes = ["PDF escaneado retido para revisão manual: OCR local não identificou texto e as IAs estavam indisponíveis.", ...providerErrors]; }
   return result;
