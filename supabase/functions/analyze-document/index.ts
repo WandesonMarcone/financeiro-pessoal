@@ -9,6 +9,112 @@ const cents = (value: unknown) => Math.round(Math.abs(Number(String(value ?? "")
 function base64(bytes: Uint8Array) { let text = ""; for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(text); }
 function fileData(type: string, bytes: Uint8Array) { return `data:${type || "application/octet-stream"};base64,${base64(bytes)}`; }
 
+const monthNames = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
+const googleJson = () => {
+  const raw = Deno.env.get("GOOGLE_SERVICE_ACCOUNT_JSON");
+  if (!raw) return null;
+  try { return JSON.parse(raw) as { client_email?: string; private_key?: string }; } catch { throw new Error("GOOGLE_SERVICE_ACCOUNT_JSON inválido."); }
+};
+const b64url = (value: string) => btoa(value).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+function utf8b64url(value: string) { return b64url(new TextEncoder().encode(value).reduce((out, byte) => out + String.fromCharCode(byte), "")); }
+function pemBytes(pem: string) {
+  const binary = atob(pem.replace(/-----BEGIN PRIVATE KEY-----|-----END PRIVATE KEY-----|\s/g, ""));
+  return Uint8Array.from(binary, char => char.charCodeAt(0));
+}
+async function googleAccessToken() {
+  const account = googleJson();
+  if (!account?.client_email || !account.private_key) throw new Error("Credenciais da conta de serviço não configuradas.");
+  const header = utf8b64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+  const claim = utf8b64url(JSON.stringify({ iss: account.client_email, scope: "https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/spreadsheets", aud: "https://oauth2.googleapis.com/token", iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600 }));
+  const data = `${header}.${claim}`;
+  const key = await crypto.subtle.importKey("pkcs8", pemBytes(account.private_key), { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
+  const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(data));
+  const assertion = `${data}.${b64url(String.fromCharCode(...new Uint8Array(signature)))}`;
+  const response = await fetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion }) });
+  if (!response.ok) throw new Error(`Google OAuth ${response.status}: ${(await response.text()).slice(0, 160)}`);
+  const body = await response.json() as { access_token?: string };
+  if (!body.access_token) throw new Error("Google não retornou access_token.");
+  return body.access_token;
+}
+async function googleApi(path: string, token: string, init: RequestInit = {}) {
+  const response = await fetch(`https://www.googleapis.com${path}`, { ...init, headers: { Authorization: `Bearer ${token}`, ...(init.headers ?? {}) } });
+  if (!response.ok) throw new Error(`Google API ${response.status}: ${(await response.text()).slice(0, 220)}`);
+  return response;
+}
+const driveQ = (value: string) => value.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+async function findFolder(token: string, parent: string, name: string) {
+  const query = `name = '${driveQ(name)}' and '${driveQ(parent)}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
+  const response = await googleApi(`/drive/v3/files?q=${encodeURIComponent(query)}&fields=files(id,name)&pageSize=10`, token);
+  const body = await response.json() as { files?: Array<{ id: string; name: string }> };
+  return body.files?.[0]?.id ?? null;
+}
+async function ensureFolder(token: string, parent: string, name: string) {
+  const found = await findFolder(token, parent, name);
+  if (found) return found;
+  const response = await googleApi("/drive/v3/files?fields=id,name", token, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, mimeType: "application/vnd.google-apps.folder", parents: [parent] }) });
+  return (await response.json() as { id: string }).id;
+}
+async function ensureMonthFolder(token: string, root: string, monthValue: string) {
+  const date = new Date(`${monthValue.slice(0, 7)}-01T00:00:00Z`);
+  const year = String(date.getUTCFullYear());
+  const month = monthNames[date.getUTCMonth()];
+  const yearFolder = await ensureFolder(token, root, year);
+  const monthFolder = await ensureFolder(token, yearFolder, month);
+  return { year, month, yearFolder, monthFolder };
+}
+async function uploadDriveFile(token: string, folder: string, document: Record<string, unknown>, bytes: Uint8Array) {
+  const documentId = String(document.id);
+  const query = `appProperties has { key = 'flux_document_id' and value = '${driveQ(documentId)}' } and trashed = false`;
+  const existingResponse = await googleApi(`/drive/v3/files?q=${encodeURIComponent(query)}&fields=files(id,webViewLink)&pageSize=10`, token);
+  const existing = (await existingResponse.json() as { files?: Array<{ id: string; webViewLink?: string }> }).files?.[0];
+  if (existing) return { id: existing.id, webViewLink: existing.webViewLink ?? `https://drive.google.com/open?id=${existing.id}`, duplicate: true };
+  const boundary = `flux_${crypto.randomUUID()}`;
+  const metadata = { name: String(document.file_name), mimeType: String(document.mime_type || "application/pdf"), parents: [folder], appProperties: { flux_document_id: documentId, flux_source: "financeiro-pessoal" } };
+  const prefix = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n--${boundary}\r\nContent-Type: ${metadata.mimeType}\r\n\r\n`;
+  const suffix = `\r\n--${boundary}--`;
+  const prefixBytes = new TextEncoder().encode(prefix); const suffixBytes = new TextEncoder().encode(suffix);
+  const body = new Uint8Array(prefixBytes.length + bytes.length + suffixBytes.length); body.set(prefixBytes); body.set(bytes, prefixBytes.length); body.set(suffixBytes, prefixBytes.length + bytes.length);
+  const response = await googleApi("/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink", token, { method: "POST", headers: { "Content-Type": `multipart/related; boundary=${boundary}` }, body });
+  const file = await response.json() as { id: string; webViewLink?: string };
+  return { id: file.id, webViewLink: file.webViewLink ?? `https://drive.google.com/open?id=${file.id}`, duplicate: false };
+}
+async function ensureAnnualSheet(token: string, yearFolder: string, year: string) {
+  const query = `appProperties has { key = 'flux_annual_sheet' and value = '${driveQ(year)}' } and trashed = false`;
+  const foundResponse = await googleApi(`/drive/v3/files?q=${encodeURIComponent(query)}&fields=files(id)&pageSize=10`, token);
+  const found = (await foundResponse.json() as { files?: Array<{ id: string }> }).files?.[0]?.id;
+  if (found) return found;
+  const createdResponse = await googleApi("/sheets/v4/spreadsheets", token, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ properties: { title: `Fluxo Financeiro ${year}` }, sheets: [{ properties: { title: "Resumo" } }] }) });
+  const created = await createdResponse.json() as { spreadsheetId: string };
+  await googleApi(`/drive/v3/files/${created.spreadsheetId}?addParents=${encodeURIComponent(yearFolder)}&fields=id`, token, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ appProperties: { flux_annual_sheet: year } }) });
+  return created.spreadsheetId;
+}
+async function appendSheetRows(token: string, spreadsheetId: string, month: string, document: Record<string, unknown>, extracted: Record<string, unknown>, driveUrl: string) {
+  const spreadsheet = await (await googleApi(`/sheets/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties`, token)).json() as { sheets?: Array<{ properties?: { title?: string } }> };
+  const exists = spreadsheet.sheets?.some(sheet => sheet.properties?.title === month);
+  if (!exists) await googleApi(`/sheets/v4/spreadsheets/${spreadsheetId}:batchUpdate`, token, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ requests: [{ addSheet: { properties: { title: month } } }] }) });
+  const range = `'${month.replace(/'/g, "''")}'!A:K`;
+  const valuesResponse = await googleApi(`/sheets/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(range)}?majorDimension=ROWS`, token);
+  const existingRows = (await valuesResponse.json() as { values?: unknown[][] }).values ?? [];
+  if (!existingRows.length) await googleApi(`/sheets/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${month}'!A1:K1`)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`, token, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ values: [["ID do documento", "Data", "Tipo", "Arquivo", "Instituição", "Valor (centavos)", "Vencimento", "Movimentações", "Compromissos", "Drive", "Status"]] }) });
+  const documentId = String(document.id); if (existingRows.some(row => String(row[0] ?? "") === documentId)) return;
+  const transactions = Array.isArray(extracted.transactions) ? extracted.transactions.length : 0;
+  const future = Array.isArray(extracted.future_commitments) ? extracted.future_commitments.length : 0;
+  const values = [[documentId, String(document.document_month ?? "").slice(0, 10), String(extracted.document_kind ?? document.document_type ?? "unknown"), String(document.file_name ?? ""), String(extracted.institution ?? ""), String(extracted.amount_cents ?? document.amount_cents ?? ""), String(extracted.due_on ?? document.due_on ?? ""), transactions, future, driveUrl, "revisão"]];
+  await googleApi(`/sheets/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${month}'!A:K`)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`, token, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ values }) });
+}
+async function syncDocumentToGoogle(document: Record<string, unknown>, extracted: Record<string, unknown>, bytes: Uint8Array) {
+  const root = Deno.env.get("GOOGLE_DRIVE_FOLDER_ID");
+  const enabled = Deno.env.get("GOOGLE_SHEETS_ENABLED")?.toLowerCase() === "true";
+  if (!root) return { status: "skipped", error: "GOOGLE_DRIVE_FOLDER_ID não configurada." };
+  const token = await googleAccessToken();
+  const monthValue = String(document.document_month ?? new Date().toISOString().slice(0, 7));
+  const folders = await ensureMonthFolder(token, root, monthValue);
+  const driveFile = await uploadDriveFile(token, folders.monthFolder, document, bytes);
+  let sheetId: string | null = null;
+  if (enabled) { sheetId = await ensureAnnualSheet(token, folders.yearFolder, folders.year); await appendSheetRows(token, sheetId, folders.month, document, extracted, driveFile.webViewLink); }
+  return { status: "synced", drive_file_id: driveFile.id, drive_folder_id: folders.monthFolder, annual_sheet_id: sheetId, duplicate: driveFile.duplicate };
+}
+
 function parseWorkbook(bytes: Uint8Array) {
   const workbook = XLSX.read(bytes, { type: "array", cellDates: true });
   const sheet = workbook.Sheets[workbook.SheetNames[0]];
@@ -115,9 +221,26 @@ Deno.serve(async (req) => {
       extracted = await analyzePdfFromTemporaryImages(page_images, extracted_text, document.file_name);
       extracted = { ...extracted, review_required: true, import_policy: "Never create transactions until the user confirms the preview; use external_key for deduplication.", temporary_images: { pages_sent: page_images.length, persisted: false, deleted_after_analysis: true } };
     }
-    const { error: updateError } = await client.from("flux_documents").update({ extracted_data: extracted, status: "review" }).eq("id", document_id).eq("user_id", user.id);
+    let googleSync: Record<string, unknown> = { status: "skipped", error: "Integração Google não configurada." };
+    try {
+      googleSync = await syncDocumentToGoogle(document as Record<string, unknown>, extracted, bytes);
+    } catch (error) {
+      googleSync = { status: "error", error: error instanceof Error ? error.message : "Falha desconhecida no Google Drive/Sheets." };
+      console.error("Google document sync error", googleSync.error);
+    }
+    const updatePayload: Record<string, unknown> = {
+      extracted_data: { ...extracted, google_sync: googleSync },
+      status: "review",
+      drive_sync_status: googleSync.status,
+      drive_sync_error: googleSync.error ?? null,
+      drive_file_id: googleSync.drive_file_id ?? null,
+      drive_folder_id: googleSync.drive_folder_id ?? null,
+      annual_sheet_id: googleSync.annual_sheet_id ?? null,
+      drive_synced_at: googleSync.status === "synced" ? new Date().toISOString() : null,
+    };
+    const { error: updateError } = await client.from("flux_documents").update(updatePayload).eq("id", document_id).eq("user_id", user.id);
     if (updateError) throw updateError;
-    return json({ document_id, status: "review", extracted_data: extracted });
+    return json({ document_id, status: "review", extracted_data: { ...extracted, google_sync: googleSync } });
   } catch (error) {
     console.error("Document analysis error", error instanceof Error ? error.message : "unknown");
     const detail = error instanceof Error ? error.message : "erro desconhecido";
