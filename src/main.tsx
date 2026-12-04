@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
 import './auth.css';
-import { analyzeDocument, clearPendingUpload, downloadDocument, fluxSupabase, importDocumentTransactions, listAccounts, listAliases, listCategories, listCreditCards, listDocuments, listRecurring, listTransactions, loadPendingUpload, preparePdfForAnalysis, saveAccount, saveAlias, saveCategory, saveCreditCard, saveRecurring, saveTransaction, savePendingUpload, updateAccount, updateCreditCard, updateDocument, uploadDocument, type FluxAccount, type FluxAlias, type FluxCategory, type FluxCreditCard, type FluxDocument, type FluxRecurring } from './fluxData';
+import { analyzeDocument, clearPendingUpload, downloadDocument, fluxSupabase, importDocumentTransactions, listAccounts, listAliases, listCategories, listCreditCards, listDocuments, listRecurring, listTransactions, loadPendingUpload, preparePdfForAnalysis, saveAccount, saveAlias, saveCategory, saveCreditCard, saveRecurring, saveTransaction, savePendingUpload, syncDocumentDrive, updateAccount, updateCreditCard, updateDocument, uploadDocument, type FluxAccount, type FluxAlias, type FluxCategory, type FluxCreditCard, type FluxDocument, type FluxRecurring } from './fluxData';
 
 type Section = 'overview' | 'transactions' | 'documents' | 'deliveries' | 'settings';
 type Transaction = { id: string; description: string; category: string; date: string; amount: number; kind: 'income' | 'expense' };
@@ -227,6 +227,17 @@ function DocumentsV3({ userId, accounts, cards, categories, onNotice }: { userId
     finally { setBusy(false); }
   }
 
+  async function retryDrive(document: FluxDocument) {
+    if (!document.id) return;
+    setBusy(true);
+    try {
+      const result = await syncDocumentDrive(document.id);
+      await refresh();
+      onNotice(result.google_sync.status === 'synced' ? `${document.file_name} foi sincronizado com o Drive.` : `Drive: ${result.google_sync.error ?? 'sincronização pendente'}`);
+    } catch (error) { onNotice(error instanceof Error ? `Falha no Drive: ${error.message}` : 'Não foi possível sincronizar com o Drive.'); }
+    finally { setBusy(false); }
+  }
+
   async function saveDescriptionEdit(index: number) {
     if (!selected?.id || !userId) return;
     const data = { ...(selected.extracted_data ?? {}) };
@@ -330,7 +341,7 @@ function DocumentsV3({ userId, accounts, cards, categories, onNotice }: { userId
       </div>
       <div className="panel"><p className="eyebrow">PROCESSAMENTO INTELIGENTE</p><h2>Revisão somente quando necessário</h2><p className="muted">Documentos confiáveis ficam aprovados automaticamente. O botão de revisão abre os dados extraídos para conferência quando houver dúvida.</p>
         {documents.length === 0 && <p className="muted">Nenhum documento processado ainda.</p>}
-        {documents.map(document => <div className="setting-row" key={document.id}><div><strong>{document.file_name}</strong><span>{summary(document)}</span></div><div className="document-actions"><span className={`tag ${isReviewRequired(document) ? 'planned' : 'ready'}`}>{isReviewRequired(document) ? 'Revisar necessário' : 'Aprovado'}</span><button className="text-button" disabled={busy} onClick={() => setSelected(document)}>{isReviewRequired(document) ? 'Ver revisão' : 'Ver detalhes'}</button><button className="text-button" disabled={busy} onClick={() => void reanalyze(document)}>Reanalisar</button></div></div>)}
+        {documents.map(document => <div className="setting-row" key={document.id}><div><strong>{document.file_name}</strong><span>{summary(document)}</span><span>Drive: {document.drive_sync_status === 'synced' ? 'salvo' : document.drive_sync_status === 'error' ? 'falha' : 'pendente'}{document.drive_sync_error ? ` · ${document.drive_sync_error}` : ''}</span></div><div className="document-actions"><span className={`tag ${isReviewRequired(document) ? 'planned' : 'ready'}`}>{isReviewRequired(document) ? 'Revisar necessário' : 'Aprovado'}</span><button className="text-button" disabled={busy} onClick={() => setSelected(document)}>{isReviewRequired(document) ? 'Ver revisão' : 'Ver detalhes'}</button><button className="text-button" disabled={busy} onClick={() => void reanalyze(document)}>Reanalisar</button>{document.drive_sync_status !== 'synced' && Boolean(document.extracted_data?.document_kind) && <button className="text-button" disabled={busy} onClick={() => void retryDrive(document)}>Tentar Drive novamente</button>}</div></div>)}
       </div>
     </section>
     {selected && <div className="modal-backdrop" onClick={() => setSelected(null)}><section className="modal review-modal" onClick={event => event.stopPropagation()}><div className="modal-head"><div><p className="eyebrow">CONFERÊNCIA</p><h2>{selected.file_name}</h2></div><button type="button" className="icon-button" onClick={() => setSelected(null)}>×</button></div><p className="muted">Aqui você vê o que o sistema conseguiu ler em linguagem normal. Se algum campo estiver errado, reanalise o arquivo ou corrija antes de importar.</p>{reviewPanel(selected)}<button className="secondary" onClick={() => setSelected(null)}>Fechar revisão</button></section></div>}
