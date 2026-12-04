@@ -280,13 +280,31 @@ Deno.serve(async (req) => {
     const client = createClient(Deno.env.get("SUPABASE_URL")!, keys.default ?? Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: authorization } } });
     const { data: { user }, error: userError } = await client.auth.getUser();
     if (userError || !user) return json({ error: "Sessão inválida." }, 401);
-    const { document_id, page_images = [], extracted_text = "" } = await req.json() as { document_id?: string; page_images?: PageImage[]; extracted_text?: string };
+    const { document_id, page_images = [], extracted_text = "", action } = await req.json() as { document_id?: string; page_images?: PageImage[]; extracted_text?: string; action?: string };
     if (!document_id) return json({ error: "Documento não informado." }, 400);
     const { data: document, error: documentError } = await client.from("flux_documents").select("*").eq("id", document_id).eq("user_id", user.id).single();
     if (documentError || !document?.storage_path) return json({ error: "Documento não encontrado." }, 404);
     const { data: blob, error: downloadError } = await client.storage.from("flux-financial-documents").download(document.storage_path);
     if (downloadError || !blob) return json({ error: "Não foi possível ler o arquivo privado." }, 502);
     const bytes = new Uint8Array(await blob.arrayBuffer());
+    if (action === "sync_only") {
+      const extracted = (document.extracted_data ?? {}) as Record<string, unknown>;
+      if (!extracted.document_kind) return json({ error: "Analise o documento antes de sincronizar com o Drive." }, 409);
+      let sync: Record<string, unknown>;
+      try { sync = await syncDocumentToGoogle(document as Record<string, unknown>, extracted, bytes); }
+      catch (error) { sync = { status: "error", error: error instanceof Error ? error.message : "Falha na sincronização." }; }
+      const { error: syncError } = await client.from("flux_documents").update({
+        extracted_data: { ...extracted, google_sync: sync },
+        drive_sync_status: sync.status,
+        drive_sync_error: sync.error ?? null,
+        drive_file_id: sync.drive_file_id ?? document.drive_file_id ?? null,
+        drive_folder_id: sync.drive_folder_id ?? document.drive_folder_id ?? null,
+        annual_sheet_id: sync.annual_sheet_id ?? document.annual_sheet_id ?? null,
+        drive_synced_at: sync.status === "synced" ? new Date().toISOString() : document.drive_synced_at,
+      }).eq("id", document_id).eq("user_id", user.id);
+      if (syncError) throw syncError;
+      return json({ document_id, google_sync: sync });
+    }
     let extracted: Record<string, unknown>;
     if ((document.mime_type ?? "").includes("spreadsheet") || document.file_name.toLowerCase().endsWith(".xlsx")) {
       extracted = parseWorkbook(bytes);
