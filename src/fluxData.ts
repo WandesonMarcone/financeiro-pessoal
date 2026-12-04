@@ -10,7 +10,7 @@ export type FluxAccount = { id?: string; user_id: string; name: string; institut
 export type FluxCategory = { id?: string; user_id: string; name: string; kind: 'income' | 'expense'; parent_id?: string | null; slug?: string | null; color?: string | null; is_system?: boolean; sort_order?: number };
 export type FluxCreditCard = { id?: string; user_id: string; name: string; institution?: string | null; last_four?: string | null; limit_cents?: number; closing_day?: number | null; due_day?: number | null; active?: boolean };
 export type FluxRecurring = { id?: string; user_id: string; account_id?: string | null; category_id?: string | null; kind: 'income' | 'expense'; description: string; amount_cents: number; frequency?: 'monthly' | 'yearly'; day_of_month?: number | null; next_due_on: string; variable_amount?: boolean; active?: boolean; notes?: string | null };
-export type FluxDocument = { id?: string; user_id: string; source: 'upload' | 'gmail' | 'outlook'; file_name: string; mime_type?: string | null; storage_path?: string | null; sender?: string | null; subject?: string | null; received_at?: string | null; document_type?: 'bill' | 'invoice' | 'statement' | 'receipt' | 'proof' | 'unknown'; credit_card_id?: string | null; account_id?: string | null; category_id?: string | null; subcategory_id?: string | null; institution?: string | null; document_month?: string | null; period_start?: string | null; period_end?: string | null; upload_fingerprint?: string | null; amount_cents?: number | null; due_on?: string | null; status?: 'pending' | 'review' | 'linked' | 'ignored' | 'error'; extracted_data?: Record<string, unknown> };
+export type FluxDocument = { id?: string; user_id: string; source: 'upload' | 'gmail' | 'outlook'; file_name: string; mime_type?: string | null; storage_path?: string | null; sender?: string | null; subject?: string | null; received_at?: string | null; document_type?: 'bill' | 'invoice' | 'statement' | 'receipt' | 'proof' | 'unknown'; credit_card_id?: string | null; account_id?: string | null; category_id?: string | null; subcategory_id?: string | null; institution?: string | null; document_month?: string | null; period_start?: string | null; period_end?: string | null; upload_fingerprint?: string | null; amount_cents?: number | null; due_on?: string | null; status?: 'pending' | 'review' | 'linked' | 'ignored' | 'error'; drive_sync_status?: string | null; drive_sync_error?: string | null; drive_file_id?: string | null; extracted_data?: Record<string, unknown> };
 
 const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined;
@@ -217,4 +217,10 @@ export async function analyzeDocument(documentId: string, input?: PdfAnalysisInp
     throw error;
   }
   return data as { document_id: string; status: 'review'; extracted_data: Record<string, unknown> };
+}
+export async function syncDocumentDrive(documentId: string) {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const { data, error } = await fluxSupabase.functions.invoke('analyze-document', { body: { document_id: documentId, action: 'sync_only' } });
+  if (error) throw error;
+  return data as { document_id: string; google_sync: { status: string; error?: string } };
 }
