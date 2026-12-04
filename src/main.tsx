@@ -163,6 +163,15 @@ function DocumentsV3({ userId, accounts, cards, categories, onNotice }: { userId
   const [month, setMonth] = useState('2026-12');
   const [periodStart, setPeriodStart] = useState('');
   const [periodEnd, setPeriodEnd] = useState('');
+  const canUpload = Boolean(month) && (documentType === 'invoice'
+    ? Boolean(cardId)
+    : documentType === 'statement'
+      ? Boolean(accountId && periodStart && periodEnd)
+      : documentType === 'bill'
+        ? Boolean(institution.trim() && categoryId && subcategoryId)
+        : documentType === 'proof'
+          ? Boolean(categoryId)
+          : documentType === 'receipt');
 
   async function refresh() { if (userId) { const [nextDocuments, nextAliases] = await Promise.all([listDocuments(userId), listAliases(userId)]); setDocuments(nextDocuments); setAliases(nextAliases); } }
   useEffect(() => { void refresh(); }, [userId]);
@@ -174,6 +183,7 @@ function DocumentsV3({ userId, accounts, cards, categories, onNotice }: { userId
 
   async function processFile(file: File, queuedMetadata?: Parameters<typeof uploadDocument>[2]) {
     if (!userId) return;
+    if (!queuedMetadata && !canUpload) { onNotice('Complete todas as seleções do documento antes de escolher o arquivo.'); return; }
     const currentCard = cards.find(item => item.id === cardId);
     const metadata = queuedMetadata ?? { document_type: documentType, credit_card_id: currentCard?.id ?? null, credit_card_name: currentCard?.name ?? null, account_id: documentType === 'statement' ? (accountId || null) : null, institution: documentType === 'invoice' ? (currentCard?.institution || currentCard?.name || null) : documentType === 'bill' ? (institution.trim() || null) : institutionForAccount(accountId), category_id: categoryId || null, subcategory_id: subcategoryId || null, document_month: month, period_start: periodStart || null, period_end: periodEnd || null };
     if (metadata.document_type === 'invoice' && !metadata.credit_card_id) { onNotice('Selecione qual cartão recebeu esta fatura.'); return; }
@@ -316,7 +326,7 @@ function DocumentsV3({ userId, accounts, cards, categories, onNotice }: { userId
         {(documentType === 'bill' || documentType === 'proof') && <div className="form-grid"><label>Categoria<select value={categoryId} disabled={busy} onChange={event => { setCategoryId(event.target.value); setSubcategoryId(''); }}><option value="">Selecione a categoria</option>{categories.filter(item => !item.parent_id && item.kind === 'expense').map(item => <option key={item.id} value={item.id}>{item.name}</option>)}{documentType === 'proof' && categories.filter(item => !item.parent_id && item.kind === 'income').map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><label>Subcategoria<select value={subcategoryId} disabled={busy || !categoryId} onChange={event => setSubcategoryId(event.target.value)}><option value="">Selecione a subcategoria</option>{categories.filter(item => item.parent_id === categoryId).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label></div>}
         <label>{documentType === 'statement' ? 'Mês do extrato' : documentType === 'proof' ? 'Mês do contracheque' : documentType === 'bill' ? 'Mês de consumo/referência' : 'Mês de referência'}<input type="month" value={month} disabled={busy} onChange={event => setMonth(event.target.value)} /></label>
         {documentType === 'statement' && <div className="form-grid"><label>Início da cobertura<input type="date" value={periodStart} disabled={busy} onChange={event => setPeriodStart(event.target.value)} /></label><label>Fim da cobertura<input type="date" value={periodEnd} disabled={busy} onChange={event => setPeriodEnd(event.target.value)} /></label></div>}
-        <label className="dropzone"><input type="file" accept=".pdf,.csv,.ofx,.xlsx" disabled={busy} onChange={handleFile} /><span>{busy ? 'Processando documento…' : 'Arraste ou escolha um arquivo'}</span><small>PDF, OFX, CSV ou XLSX · armazenamento privado</small></label>
+        <label className={`dropzone ${!canUpload && !busy ? 'disabled' : ''}`}><input type="file" accept=".pdf,.csv,.ofx,.xlsx" disabled={busy || !canUpload} onChange={handleFile} /><span>{busy ? 'Processando documento…' : canUpload ? 'Arraste ou escolha um arquivo' : 'Complete as seleções para liberar o envio'}</span><small>{canUpload ? 'PDF, OFX, CSV ou XLSX · armazenamento privado' : 'O arquivo ficará bloqueado até o tipo e o contexto estarem preenchidos.'}</small></label>
       </div>
       <div className="panel"><p className="eyebrow">PROCESSAMENTO INTELIGENTE</p><h2>Revisão somente quando necessário</h2><p className="muted">Documentos confiáveis ficam aprovados automaticamente. O botão de revisão abre os dados extraídos para conferência quando houver dúvida.</p>
         {documents.length === 0 && <p className="muted">Nenhum documento processado ainda.</p>}
