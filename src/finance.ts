@@ -9,13 +9,24 @@ export type MonthlyTransaction = {
   /** Data no formato YYYY-MM-DD (data local, sem hora). */
   date: string;
   amountCents: number;
+  /**
+   * paid = realizado; pending = a vencer (ocorrência de recorrência
+   * ainda não paga); ignored = ocorrência descartada pelo dono.
+   * Ausente (banco anterior à migration de status) conta como paid.
+   */
+  status?: 'paid' | 'pending' | 'ignored' | string | null;
 };
 
 export type MonthlyTotals = {
+  /** Realizado (status paid ou ausente). */
   incomeCents: number;
   expenseCents: number;
   balanceCents: number;
   count: number;
+  /** A vencer no mês (status pending), fora do realizado. */
+  pendingIncomeCents: number;
+  pendingExpenseCents: number;
+  pendingCount: number;
 };
 
 /** Converte um valor em reais (ex.: 19.99) para centavos inteiros (1999). */
@@ -78,11 +89,24 @@ export function totalsForMonth(rows: MonthlyTransaction[], monthKey: string): Mo
   let incomeCents = 0;
   let expenseCents = 0;
   let count = 0;
+  let pendingIncomeCents = 0;
+  let pendingExpenseCents = 0;
+  let pendingCount = 0;
   for (const row of rows) {
     if (monthKeyFromDateKey(row.date) !== monthKey) continue;
+    if (row.status === 'ignored') continue;
+    if (row.status === 'pending') {
+      pendingCount += 1;
+      if (row.kind === 'income') pendingIncomeCents += row.amountCents;
+      else pendingExpenseCents += row.amountCents;
+      continue;
+    }
     count += 1;
     if (row.kind === 'income') incomeCents += row.amountCents;
     else expenseCents += row.amountCents;
   }
-  return { incomeCents, expenseCents, balanceCents: incomeCents - expenseCents, count };
+  return {
+    incomeCents, expenseCents, balanceCents: incomeCents - expenseCents, count,
+    pendingIncomeCents, pendingExpenseCents, pendingCount,
+  };
 }

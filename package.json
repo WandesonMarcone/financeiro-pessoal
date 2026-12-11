@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
-    "test": "node --test tests/finance.test.mjs tests/backup.test.mjs tests/aliases.test.mjs tests/importacao.test.mjs && npm run build",
+    "test": "node --test tests/finance.test.mjs tests/backup.test.mjs tests/aliases.test.mjs tests/importacao.test.mjs tests/recorrencias.test.mjs && npm run build",
     "test:db": "node scripts/check-migrations.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 0.0.0.0"

@@ -30,6 +30,7 @@ export type BackupTransaction = {
   id?: string; account_id?: string | null; category_id?: string | null;
   kind: 'income' | 'expense' | 'transfer'; description: string; amount_cents: number;
   occurred_on: string; source?: string | null; external_key?: string | null; notes?: string | null;
+  status?: string | null;
 };
 export type BackupAlias = {
   id?: string; raw_description: string; alias: string;

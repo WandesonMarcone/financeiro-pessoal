@@ -106,12 +106,50 @@ para o projeto Free não ser pausado por inatividade.
   com `ofx`/`csv` e `category_id` opcional. A chave gravada é
   `ofx|csv:<conta>:<FITID>` ou hash de conteúdo + ocorrência.
 
+## Recorrências que geram lançamentos (dezembro de 2026)
+
+- Calendário/plano puros em `src/recorrencias.ts` (testados em
+  `tests/recorrencias.test.mjs`): mensal com dia 29/30/31 caindo no
+  último dia do mês curto sem pular/duplicar, anual 29/02 -> 28/02,
+  “hoje” em America/Sao_Paulo. O modelo real é
+  `flux_recurring_transactions` (monthly/yearly, `day_of_month`,
+  `next_due_on` como âncora, `active`; sem data de início/fim nem
+  cartão).
+- Geração ao abrir o app e pelo botão “Gerar agora”
+  (Configurações → Contas recorrentes), com resumo: ocorrências
+  vencidas e de hoje, janela retroativa de 92 dias (ocorrência mais
+  antiga não é gerada) e teto de 200 por rodada. Cada ocorrência
+  nasce `status='pending'`, `source='recurring'` e
+  `external_key='recurring:<id>:<data>'`; a unique
+  `(user_id, source, external_key)` garante que gerar de novo nunca
+  duplica. Inativa não gera; futuras aparecem só como previsão na
+  tela de recorrentes.
+- **Migration necessária, não aplicada por esta PR:**
+  `20261211140000_flux_transactions_status_recorrencias.sql` adiciona
+  `status` (`paid` default/`pending`/`ignored`) e aceita
+  `source='recurring'`, sem apagar nem alterar dados existentes. Sem
+  ela, o app detecta a ausência e **não gera nada** (avisa em
+  Configurações) — nenhum lançamento nasce “pago” disfarçado. Merge
+  antes da aplicação é seguro; a funcionalidade só liga depois.
+- Alertas dentro do app (sem push/e-mail, não há infra): bloco
+  Vencimentos na visão geral só quando há pendência (atrasados, vence
+  hoje, próximos 7 dias, com valores e marcar pago/recebido em um
+  clique) e contador no menu quando há atrasado/vence hoje.
+- Totais do mês separam realizado (paid) de a vencer (pending);
+  pendente não infla receita/despesa realizada. Marcar pago mantém a
+  data do vencimento como data do lançamento.
+- Editar ocorrência gerada usa o formulário existente; “Descartar”
+  marca `status='ignored'` sem apagar a linha, então ela não renasce
+  na próxima geração. Limitação honesta: não há tela para listar/
+  desfazer descartadas nem para desativar/editar a recorrência em si
+  (só cadastrar); valor variável gera com o valor cadastrado e aviso
+  nas notas para conferir antes de pagar.
+
 ## Pendências honestas
 
-1. Deploy das edge functions alteradas na fase 2 (decisão do dono já
-   dada no pacote; a parte dos apelidos foi resolvida com a
-   substituição aprovada da tabela vazia e a migration corretiva
-   `20261211130000`).
+1. Aplicar a migration `20261211140000` (status/recorrências) no
+   Supabase para ligar a geração de ocorrências — decisão e passo do
+   dono, como nas migrations anteriores.
 2. Integração Gmail/Outlook para buscar documentos.
 3. Atualização do `pdfjs-dist` para a linha 6.x, com teste de documento real.
 4. O keep-alive reduz o risco de pausa do plano Free, sem garantia oficial;

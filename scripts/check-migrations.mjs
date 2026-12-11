@@ -91,6 +91,31 @@ for (const name of files) {
   }
 }
 
+// Recorrências (20261211140000): status paid/pending/ignored com
+// default 'paid' (linhas existentes não mudam) e source aceitando
+// 'recurring'. Sem isso a geração de ocorrências não pode existir —
+// o app detecta a ausência e não gera.
+const statusMigration = files.find((name) => name.includes('flux_transactions_status_recorrencias'));
+if (!statusMigration) {
+  failures.push('flux_transactions: migration de status/recorrências não encontrada');
+} else {
+  const texto = readFileSync(join(dir, statusMigration), 'utf8').toLowerCase();
+  const trechos = [
+    'add column if not exists status text not null default \'paid\'',
+    "check (status in ('paid', 'pending', 'ignored'))",
+    "'recurring'",
+    'flux_transactions_user_status_date_idx',
+  ];
+  for (const trecho of trechos) {
+    if (!texto.includes(trecho)) {
+      failures.push(`flux_transactions: migration de status sem "${trecho}"`);
+    }
+  }
+  if (/drop table|delete from|truncate/.test(texto)) {
+    failures.push('flux_transactions: migration de status não pode apagar dados');
+  }
+}
+
 if (!sql.includes('auth.uid()')) {
   failures.push('nenhuma política usa auth.uid()');
 }

@@ -12,7 +12,16 @@ dados: as tabelas `flux_*` têm Row Level Security por usuário.
 - Visão geral com receitas, despesas e saldo **do mês atual**.
 - Lançamentos manuais com conta e categoria escolhíveis, editáveis e
   excluíveis (valores sempre em centavos no banco).
-- Contas, cartões e contas recorrentes mensais.
+- Contas, cartões e recorrências (mensais/anuais) que **geram
+  lançamentos a vencer**: ao abrir o app (e pelo botão “Gerar agora” em
+  Configurações), cada vencimento até hoje vira um lançamento pendente,
+  sem duplicar (chave estável por ocorrência) e sem contar como pago.
+  A visão geral mostra o bloco **Vencimentos** (atrasados, vence hoje,
+  próximos 7 dias) só quando há pendência, com marcar pago/recebido em
+  um clique; os totais do mês separam realizado de a vencer. Alertas só
+  dentro do app (sem push/e-mail). Depende da migration
+  `20261211140000` (status + source `recurring`); sem ela aplicada, a
+  geração não roda e a tela avisa.
 - Documentos: upload privado (PDF e outros), leitura/análise do documento,
   conferência antes de importar lançamentos e sincronização com o Drive.
   O leitor de PDF só é baixado quando um documento é aberto para análise.
