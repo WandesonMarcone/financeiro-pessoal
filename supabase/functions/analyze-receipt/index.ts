@@ -1,7 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 
-const cors = { "Access-Control-Allow-Origin": "https://wandesonmarcone.github.io", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Content-Type": "application/json" };
+const cors = { "Access-Control-Allow-Origin": "https://wandesonmarcone.github.io", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS", "Content-Type": "application/json" };
 const schema = { type: "object", additionalProperties: false, required: ["merchant", "date", "paymentMethod", "subtotal", "discount", "total", "products"], properties: { merchant: { type: "string" }, date: { type: "string" }, paymentMethod: { type: "string" }, subtotal: { type: "string" }, discount: { type: "string" }, total: { type: "string" }, products: { type: "array", items: { type: "object", additionalProperties: false, required: ["name", "brand", "quantity", "unit", "unitPrice", "total", "category"], properties: { name: { type: "string" }, brand: { type: "string" }, quantity: { type: "number" }, unit: { type: "string", enum: ["un", "kg", "l"] }, unitPrice: { type: "string" }, total: { type: "string" }, category: { type: "string", enum: ["Alimentação", "Bebidas", "Higiene pessoal", "Limpeza", "Combustível", "Lanche", "Saúde", "Outros"] } } } } } };
 type ProviderFailure = { provider: string; status: number; code?: string };
 function json(value: unknown, status = 200) { return new Response(JSON.stringify(value), { status, headers: cors }); }
@@ -19,7 +19,7 @@ Deno.serve(async (req) => {
     const keys = JSON.parse(Deno.env.get("SUPABASE_PUBLISHABLE_KEYS") ?? "{}"); const client = createClient(Deno.env.get("SUPABASE_URL")!, keys.default ?? Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: authorization } } });
     const { data: { user }, error: userError } = await client.auth.getUser(); if (userError || !user) return json({ error: "Sessão inválida." }, 401);
     const { data: membership, error: membershipError } = await client.from("memberships").select("household_id").eq("user_id", user.id).eq("status", "active").maybeSingle(); if (membershipError || !membership) return json({ error: "Acesso à família não autorizado." }, 403);
-    const form = await req.formData(); const file = form.get("receipt"); if (!(file instanceof File) || !file.type.startsWith("image/") || file.size > 4 * 1024 * 1024) return json({ error: "Envie uma imagem de nota com até 4 MB." }, 400);
+    const form = await req.formData(); const file = form.get("receipt"); if (!(file instanceof File) || !["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 4 * 1024 * 1024) return json({ error: "Envie uma imagem de nota (JPEG, PNG ou WebP) com até 4 MB." }, 400);
     const image = `data:${file.type};base64,${toBase64(new Uint8Array(await file.arrayBuffer()))}`; const failures: ProviderFailure[] = [];
     // Groq é a rota principal para imagens; OpenRouter fica como alternativa.
     const providers = [{ name: "Groq", key: Deno.env.get("GROQ_API_KEY"), run: (key: string) => analyzeWithCompatibleApi("Groq", "https://api.groq.com/openai/v1/chat/completions", key, "qwen/qwen3.8-27b", image) }, { name: "OpenRouter", key: Deno.env.get("OPENROUTER_API_KEY"), run: (key: string) => analyzeWithCompatibleApi("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", key, "google/gemini-2.5-flash-lite", image) }];
