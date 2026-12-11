@@ -31,7 +31,7 @@ const sampleData = () => ({
     { id: 'tx-4', user_id: 'user-1', account_id: 'acc-1', category_id: 'cat-1', kind: 'expense', description: 'Café', amount_cents: 1200, occurred_on: '2026-12-11', source: 'manual', external_key: null },
   ],
   aliases: [
-    { id: 'alias-1', user_id: 'user-1', raw_description: 'CEMIG DISTRIBUICAO', alias: 'Energia (Cemig)', installment_current: null, installment_total: null },
+    { id: 'alias-1', user_id: 'user-1', raw_description: 'CEMIG DISTRIBUICAO', alias: 'Energia (Cemig)' },
   ],
   documents: [
     { id: 'doc-1', user_id: 'user-1', file_name: 'Fatura dez.pdf', storage_path: 'user-1/2026/12/abc.pdf', drive_file_id: 'drive-123', status: 'linked' },
