@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  currentMonthKey,
+  formatDateKey,
+  formatMoneyCents,
+  fromCents,
+  localDateKey,
+  monthKeyFromDateKey,
+  monthLabel,
+  toCents,
+  totalsForMonth,
+} from '../src/finance.ts';
+
+test('toCents converte reais para centavos inteiros', () => {
+  assert.equal(toCents(0), 0);
+  assert.equal(toCents(19.99), 1999);
+  assert.equal(toCents(286.4), 28640);
+  assert.equal(toCents(4200), 420000);
+  assert.equal(toCents(0.1 + 0.2), 30);
+  assert.throws(() => toCents(Number.NaN));
+});
+
+test('fromCents e formatMoneyCents voltam para reais formatados', () => {
+  assert.equal(fromCents(1999), 19.99);
+  assert.equal(fromCents(-500), -5);
+  assert.match(formatMoneyCents(123456), /R\$\s?1\.234,56/);
+  assert.match(formatMoneyCents(0), /R\$\s?0,00/);
+});
+
+test('localDateKey usa a data local, sem virar o dia por fuso', () => {
+  assert.equal(localDateKey(new Date(2026, 11, 11, 23, 59)), '2026-12-11');
+  assert.equal(localDateKey(new Date(2027, 0, 1, 0, 1)), '2027-01-01');
+  assert.equal(localDateKey(new Date(2026, 1, 3, 12)), '2026-02-03');
+});
+
+test('chave e rótulo do mês atual', () => {
+  assert.equal(currentMonthKey(new Date(2026, 11, 31, 23)), '2026-12');
+  assert.equal(currentMonthKey(new Date(2027, 0, 1, 1)), '2027-01');
+  assert.equal(monthKeyFromDateKey('2027-01-15'), '2027-01');
+  assert.equal(monthLabel('2026-12'), 'dezembro de 2026');
+  assert.equal(monthLabel('2027-01'), 'janeiro de 2027');
+  assert.throws(() => monthLabel('2027-13'));
+});
+
+test('formatDateKey não depende de fuso', () => {
+  assert.equal(formatDateKey('2026-12-02'), '02/12/2026');
+  assert.equal(formatDateKey('2027-01-31'), '31/01/2027');
+});
+
+test('totalsForMonth soma só o mês pedido, em centavos', () => {
+  const rows = [
+    { kind: 'income', date: '2026-12-01', amountCents: 420000 },
+    { kind: 'expense', date: '2026-12-02', amountCents: 28640 },
+    { kind: 'expense', date: '2026-12-31', amountCents: 10000 },
+    { kind: 'income', date: '2026-11-30', amountCents: 99900 },
+    { kind: 'expense', date: '2027-01-01', amountCents: 5000 },
+  ];
+  assert.deepEqual(totalsForMonth(rows, '2026-12'), {
+    incomeCents: 420000,
+    expenseCents: 38640,
+    balanceCents: 381360,
+    count: 3,
+  });
+  assert.deepEqual(totalsForMonth(rows, '2027-02'), {
+    incomeCents: 0,
+    expenseCents: 0,
+    balanceCents: 0,
+    count: 0,
+  });
+  assert.deepEqual(totalsForMonth([], '2026-12'), {
+    incomeCents: 0,
+    expenseCents: 0,
+    balanceCents: 0,
+    count: 0,
+  });
+});
