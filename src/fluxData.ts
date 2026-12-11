@@ -1,8 +1,9 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import * as pdfjsLib from 'pdfjs-dist';
-import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import { localDateKey } from './finance';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker;
+// pdfjs-dist NÃO é importado aqui de propósito: ele (e o worker de ~1,4 MB)
+// só é baixado quando um PDF é realmente preparado para análise, via
+// import dinâmico em preparePdfForAnalysis.
 
 export type FluxTransaction = { id?: string; user_id: string; account_id?: string | null; category_id?: string | null; kind: 'income' | 'expense' | 'transfer'; description: string; amount_cents: number; occurred_on: string; source?: 'manual' | 'ofx' | 'csv' | 'email' | 'document'; external_key?: string | null; notes?: string | null };
 export type FluxAlias = { id?: string; user_id: string; raw_description: string; alias: string; installment_current?: number | null; installment_total?: number | null };
@@ -29,6 +30,30 @@ export async function saveTransaction(transaction: FluxTransaction) {
   if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
   const { data, error } = await fluxSupabase.from('flux_transactions').insert(transaction).select().single();
   if (error) throw error; return data as FluxTransaction;
+}
+export async function updateTransaction(
+  transactionId: string,
+  userId: string,
+  patch: Partial<Pick<FluxTransaction, 'account_id' | 'category_id' | 'kind' | 'description' | 'amount_cents' | 'occurred_on'>>,
+) {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const { data, error } = await fluxSupabase
+    .from('flux_transactions')
+    .update(patch)
+    .eq('id', transactionId)
+    .eq('user_id', userId)
+    .select()
+    .single();
+  if (error) throw error; return data as FluxTransaction;
+}
+export async function deleteTransaction(transactionId: string, userId: string) {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const { error } = await fluxSupabase
+    .from('flux_transactions')
+    .delete()
+    .eq('id', transactionId)
+    .eq('user_id', userId);
+  if (error) throw error;
 }
 export async function listAccounts(userId: string) {
   if (!fluxSupabase) return [] as FluxAccount[];
@@ -126,7 +151,7 @@ export async function importDocumentTransactions(document: FluxDocument, categor
   const rows: FluxTransaction[] = [];
   if (items.length) for (const item of items) {
     const amount = Number(item.amount_cents);
-    const date = typeof item.date === 'string' && item.date ? item.date : (document.period_end ?? document.document_month ?? new Date().toISOString().slice(0, 10));
+    const date = typeof item.date === 'string' && item.date ? item.date : (document.period_end ?? document.document_month ?? localDateKey());
     if (!Number.isFinite(amount) || amount <= 0) continue;
     const raw = String(item.raw_description ?? item.description ?? item.complement ?? 'Movimentação');
     const alias = aliases.find(entry => entry.raw_description === raw);
@@ -137,7 +162,7 @@ export async function importDocumentTransactions(document: FluxDocument, categor
   } else if (kind === 'utility_bill' || kind === 'payslip' || kind === 'receipt') {
     const amount = kind === 'payslip' ? Number(data.net_cents ?? data.amount_cents) : Number(data.amount_cents ?? document.amount_cents);
     if (Number.isFinite(amount) && amount > 0) {
-      const date = String(data.due_on ?? document.period_end ?? document.document_month ?? new Date().toISOString().slice(0, 10));
+      const date = String(data.due_on ?? document.period_end ?? document.document_month ?? localDateKey());
       rows.push({ user_id: document.user_id, account_id: document.account_id ?? null, category_id: categoryByName(kind === 'payslip' ? 'Salário' : undefined), kind: kind === 'payslip' ? 'income' : 'expense', description: kind === 'payslip' ? 'Salário líquido' : String(data.institution ?? document.institution ?? 'Conta'), amount_cents: Math.round(amount), occurred_on: date, source: 'document', external_key: `${document.id}|${date}|${kind}|${Math.round(amount)}`, notes: `Documento: ${document.file_name}` });
     }
   }
@@ -176,6 +201,11 @@ export async function downloadDocument(document: FluxDocument) {
 export type PdfAnalysisInput = { extracted_text: string; page_images: Array<{ page: number; data_url: string }> };
 
 export async function preparePdfForAnalysis(file: File): Promise<PdfAnalysisInput> {
+  const [pdfjsLib, pdfjsWorker] = await Promise.all([
+    import('pdfjs-dist'),
+    import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
+  ]);
+  pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker.default;
   const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
   const texts: string[] = [];
   const pages: Array<{ page: number; data_url: string }> = [];

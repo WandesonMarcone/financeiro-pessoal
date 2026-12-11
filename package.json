@@ -1,1 +1,26 @@
-{"name":"fluxo-financas","private":true,"version":"0.1.0","type":"module","scripts":{"dev":"vite --host 0.0.0.0","test":"npm run build","test:db":"node -e \"console.log('Database migration checks delegated to Supabase.')\"","build":"tsc --noEmit && vite build","preview":"vite preview --host 0.0.0.0"},"dependencies":{"@supabase/supabase-js":"2.118.0","pdfjs-dist":"^4.10.38","react":"19.3.1","react-dom":"19.3.1"},"devDependencies":{"@types/react":"19.3.0","@types/react-dom":"19.3.0","@vitejs/plugin-react":"6.1.2","typescript":"7.0.2","vite":"8.3.5"}}
+{
+  "name": "fluxo-financas",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "test": "node --test tests/finance.test.mjs && npm run build",
+    "test:db": "node scripts/check-migrations.mjs",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 0.0.0.0"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "2.120.0",
+    "pdfjs-dist": "^4.10.38",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "typescript": "7.0.2",
+    "vite": "8.4.2"
+  }
+}

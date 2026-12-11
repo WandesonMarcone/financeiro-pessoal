@@ -1,12 +1,54 @@
 # Fluxo — finanças pessoais
 
-Nova base do aplicativo financeiro pessoal. A interface foi reconstruída do zero para receber, em etapas, o banco Supabase, a leitura de documentos por e-mail, a importação de OFX/CSV e o controle de entregas.
+Aplicativo pessoal de controle financeiro (React 19 + TypeScript + Vite),
+publicado no GitHub Pages e com dados no Supabase (projeto
+**Financeiro Pessoal**, plano Free). Cada usuário só enxerga os próprios
+dados: as tabelas `flux_*` têm Row Level Security por usuário.
+
+## O que existe hoje
+
+- Login por e-mail/senha (Supabase Auth).
+- Visão geral com receitas, despesas e saldo **do mês atual**.
+- Lançamentos manuais com conta e categoria escolhíveis, editáveis e
+  excluíveis (valores sempre em centavos no banco).
+- Contas, cartões e contas recorrentes mensais.
+- Documentos: upload privado (PDF e outros), leitura/análise do documento,
+  conferência antes de importar lançamentos e sincronização com o Drive.
+  O leitor de PDF só é baixado quando um documento é aberto para análise.
+- Keep-alive diário (`.github/workflows/supabase-keepalive.yml`, 09:17 de
+  Brasília): leituras mínimas na API para o projeto Free não ser pausado
+  por inatividade. Custo zero; não é garantia oficial do Supabase — só o
+  plano pago garante não pausar.
 
 ## Desenvolvimento
 
 ```bash
-npm install
+npm ci
 npm run dev
 ```
 
-O Open Finance não faz parte da primeira versão para manter o projeto gratuito. A primeira automação bancária será baseada em OFX/CSV e a integração com e-mail será feita por OAuth.
+Copie `.env.example` para `.env` e preencha a URL e a chave publicável do
+Supabase. No GitHub Pages, esses valores vêm dos segredos do repositório
+(`VITE_SUPABASE_URL` e `VITE_SUPABASE_PUBLISHABLE_KEY`).
+
+## Testes
+
+```bash
+npm test        # testes unitários (node:test) + build de produção
+npm run test:db # checagem local das migrations flux_* (RLS/políticas), sem rede
+```
+
+## Pendências conhecidas
+
+- Importação de extrato OFX/CSV: ainda não existe (a tela diz “Em breve”).
+- Integração com Gmail/Outlook para buscar documentos: ainda não existe.
+- `pdfjs-dist` está na linha 4.x; a atualização para a 6.x é uma PR
+  separada, com teste de documento real.
+- A tabela `flux_document_aliases` é usada pelo app, mas nenhuma migration
+  deste repositório a cria; criar/aplicar essa migration é uma decisão à
+  parte (a checagem `test:db` avisa sobre isso).
+- Os documentos em `docs/` de outubro de 2026 descrevem o sistema familiar
+  anterior. O schema antigo continua no banco, mas o app atual não o usa;
+  vale o código em `src/` e este README. Veja `docs/PROGRESSO.md`.
+
+O Open Finance não faz parte do plano atual, para manter o projeto gratuito.
