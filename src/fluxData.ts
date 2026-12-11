@@ -11,12 +11,13 @@ import {
 
 export type { FluxAlias } from './aliases';
 import type { ImportSource, PlannedImportRow } from './importacao';
+import { planGeneration, todayInSaoPaulo } from './recorrencias';
 
 // pdfjs-dist NÃO é importado aqui de propósito: ele (e o worker de ~1,4 MB)
 // só é baixado quando um PDF é realmente preparado para análise, via
 // import dinâmico em preparePdfForAnalysis.
 
-export type FluxTransaction = { id?: string; user_id: string; account_id?: string | null; category_id?: string | null; kind: 'income' | 'expense' | 'transfer'; description: string; amount_cents: number; occurred_on: string; source?: 'manual' | 'ofx' | 'csv' | 'email' | 'document'; external_key?: string | null; notes?: string | null };
+export type FluxTransaction = { id?: string; user_id: string; account_id?: string | null; category_id?: string | null; kind: 'income' | 'expense' | 'transfer'; description: string; amount_cents: number; occurred_on: string; source?: 'manual' | 'ofx' | 'csv' | 'email' | 'document' | 'recurring'; external_key?: string | null; notes?: string | null; status?: 'paid' | 'pending' | 'ignored' | string | null };
 export type FluxAccount = { id?: string; user_id: string; name: string; institution?: string | null; pix_key?: string | null; account_type?: 'checking' | 'savings' | 'wallet' | 'cash' | 'other'; opening_balance_cents?: number; active?: boolean };
 export type FluxCategory = { id?: string; user_id: string; name: string; kind: 'income' | 'expense'; parent_id?: string | null; slug?: string | null; color?: string | null; is_system?: boolean; sort_order?: number };
 export type FluxCreditCard = { id?: string; user_id: string; name: string; institution?: string | null; last_four?: string | null; limit_cents?: number; closing_day?: number | null; due_day?: number | null; active?: boolean };
@@ -391,6 +392,9 @@ export async function restoreBackup(userId: string, backup: FluxoBackup): Promis
       kind: row.kind, description: row.description, amount_cents: row.amount_cents,
       occurred_on: row.occurred_on, source: row.source || 'manual',
       external_key: row.external_key ?? null, notes: row.notes ?? null,
+      // 'paid' é o default do banco; só pending/ignored viajam, para
+      // backup antigo continuar restaurável antes da migration.
+      ...(row.status === 'pending' || row.status === 'ignored' ? { status: row.status } : {}),
     }));
     for (let start = 0; start < transactionRows.length; start += 100) {
       const chunk = transactionRows.slice(start, start + 100);
@@ -456,4 +460,123 @@ export async function importStatementTransactions(
     }
   }
   return { inserted, skipped, errors };
+}
+
+
+// ---------------------------------------------------------------------------
+// Recorrências que geram lançamentos (calendário/plano puros em
+// src/recorrencias.ts). Cada ocorrência nasce status 'pending' (a
+// vencer), source 'recurring' e external_key estável
+// recurring:<id>:<data>; a unique (user_id, source, external_key) é a
+// última trava — gerar de novo nunca duplica, e ocorrência descartada
+// (status 'ignored') não renasce porque a chave continua existindo.
+//
+// Depende da migration 20261211140000 (status + source 'recurring').
+// Sem ela, a geração detecta a ausência e NÃO gera nada (em vez de
+// criar lançamento "pago" disfarçado): retorna schemaMissing.
+// ---------------------------------------------------------------------------
+
+export type RecurringGenerationResult = {
+  generated: number;
+  skipped: number;
+  capped: boolean;
+  schemaMissing: boolean;
+};
+
+const isSchemaMissingError = (error: unknown) => {
+  const code = (error as { code?: string } | null)?.code;
+  const message = error instanceof Error ? error.message : String((error as { message?: string } | null)?.message ?? '');
+  // 42703 undefined_column, PGRST204 coluna fora do cache do PostgREST,
+  // 23514 check_violation (source 'recurring' ainda não aceito).
+  return code === '42703' || code === 'PGRST204' || code === '23514'
+    || /status.*does not exist|column.*status/i.test(message);
+};
+
+export async function generateRecurringTransactions(
+  userId: string,
+  recurring: FluxRecurring[],
+  existingTransactions: FluxTransaction[],
+  today: string = todayInSaoPaulo(),
+): Promise<RecurringGenerationResult> {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const client = fluxSupabase;
+  const existingKeys = new Set(
+    existingTransactions
+      .filter(row => row.source === 'recurring' && row.external_key)
+      .map(row => row.external_key as string),
+  );
+  const { planned, capped } = planGeneration(recurring, existingKeys, today);
+  if (!planned.length) return { generated: 0, skipped: 0, capped, schemaMissing: false };
+
+  // Sonda barata: se a coluna status não existe, não tenta gerar.
+  const probe = await client.from('flux_transactions').select('status').eq('user_id', userId).limit(1);
+  if (probe.error) {
+    if (isSchemaMissingError(probe.error)) return { generated: 0, skipped: planned.length, capped, schemaMissing: true };
+    throw probe.error;
+  }
+
+  const payload = planned.map(row => ({
+    user_id: userId,
+    account_id: row.accountId,
+    category_id: row.categoryId,
+    kind: row.kind,
+    description: row.description,
+    amount_cents: row.amountCents,
+    occurred_on: row.date,
+    source: 'recurring' as const,
+    external_key: row.externalKey,
+    status: 'pending' as const,
+    notes: row.variableAmount
+      ? 'Gerado pela recorrência (valor variável — confira antes de pagar).'
+      : 'Gerado pela recorrência.',
+  }));
+
+  let generated = 0;
+  let skipped = 0;
+  for (let start = 0; start < payload.length; start += 200) {
+    const chunk = payload.slice(start, start + 200);
+    const { error } = await client.from('flux_transactions').insert(chunk);
+    if (!error) { generated += chunk.length; continue; }
+    if (isSchemaMissingError(error)) {
+      return { generated, skipped: skipped + (payload.length - generated - skipped), capped, schemaMissing: true };
+    }
+    // Lote falhou (ex.: chave criada por outra aba): linha a linha.
+    for (const row of chunk) {
+      const { error: rowError } = await client.from('flux_transactions').insert(row);
+      if (!rowError) generated += 1;
+      else if ((rowError as { code?: string }).code === '23505') skipped += 1;
+      else if (isSchemaMissingError(rowError)) {
+        return { generated, skipped: skipped + 1, capped, schemaMissing: true };
+      } else throw rowError;
+    }
+  }
+  return { generated, skipped, capped, schemaMissing: false };
+}
+
+/** Marca uma ocorrência pendente como paga/recebida (um clique). */
+export async function markTransactionPaid(transactionId: string, userId: string) {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const { data, error } = await fluxSupabase
+    .from('flux_transactions')
+    .update({ status: 'paid' })
+    .eq('id', transactionId)
+    .eq('user_id', userId)
+    .select()
+    .single();
+  if (error) throw error;
+  return data as FluxTransaction;
+}
+
+/**
+ * Descarta uma ocorrência gerada sem apagar a linha: status 'ignored'
+ * mantém a external_key, então ela não renasce na próxima geração.
+ */
+export async function ignoreTransaction(transactionId: string, userId: string) {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const { error } = await fluxSupabase
+    .from('flux_transactions')
+    .update({ status: 'ignored' })
+    .eq('id', transactionId)
+    .eq('user_id', userId);
+  if (error) throw error;
 }
