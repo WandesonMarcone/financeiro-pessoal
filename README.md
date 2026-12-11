@@ -60,9 +60,15 @@ npm run test:db # checagem local das migrations flux_* (RLS/políticas), sem red
   (mapeamento em `src/aliases.ts`), então o apelido volta a funcionar
   com o merge, sem precisar de migration. A migration
   `20261211120000_flux_document_aliases.sql` registra esse schema de
-  forma idempotente; aplicá-la em produção é quase um no-op — só fecha
-  o acesso de `anon` e troca as políticas para `authenticated`
-  (decisão do dono; a checagem `test:db` exige a tabela nas migrations).
+  forma idempotente e fecha o acesso de `anon`. Na aplicação
+  (11/12/2026), a tabela havia sido recriada entre a verificação
+  (10:43 BRT) e a aplicação (~10:58 BRT), por origem desconhecida, no
+  schema antigo e vazia; com aprovação do dono ela foi substituída
+  pelo schema aprovado, e a migration corretiva
+  `20261211130000_flux_document_aliases_substituicao.sql` registra a
+  substituição com trava: só dropa/recria tabela vazia no schema
+  antigo, aborta se houver linhas. A checagem `test:db` exige a
+  tabela e essa trava nas migrations.
 - Edge functions: a fase 2 limitou tamanhos/tipos aceitos e parou de expor
   detalhe interno de erro nas respostas — **vale após o deploy das funções**.
   Registrado sem correção: não há limite de análises por usuário (custo de
