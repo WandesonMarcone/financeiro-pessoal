@@ -17,6 +17,7 @@ const tables = [
   'flux_credit_cards',
   'flux_recurring_transactions',
   'flux_documents',
+  'flux_document_aliases',
 ];
 
 const failures = [];
@@ -36,13 +37,13 @@ for (const table of tables) {
   }
 }
 
-// Lacuna conhecida (fase 1 não altera schema): o app usa
-// flux_document_aliases, mas nenhuma migration do repositório cria essa
-// tabela. Avisamos sem falhar; criar/aplicar a migration é decisão à parte.
-if (!sql.includes('flux_document_aliases')) {
-  console.warn(
-    'Aviso: flux_document_aliases é usada pelo app, mas não há migration dela no repositório.',
-  );
+// Apelidos: unique(user_id, raw_description) sustenta o upsert do app e
+// anon não pode ter acesso nenhum à tabela.
+if (!sql.includes('create unique index if not exists flux_document_aliases_user_raw_uidx')) {
+  failures.push('flux_document_aliases: índice único (user_id, raw_description) não encontrado');
+}
+if (!sql.includes('revoke all on public.flux_document_aliases from anon')) {
+  failures.push('flux_document_aliases: revoke de anon não encontrado');
 }
 
 if (!sql.includes('auth.uid()')) {
