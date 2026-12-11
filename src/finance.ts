@@ -110,3 +110,89 @@ export function totalsForMonth(rows: MonthlyTransaction[], monthKey: string): Mo
     pendingIncomeCents, pendingExpenseCents, pendingCount,
   };
 }
+
+/** Soma meses a uma chave YYYY-MM, com virada de ano (2026-12 + 1 = 2027-01). */
+export function addMonths(monthKey: string, delta: number): string {
+  const [year, month] = monthKey.split('-').map(Number);
+  if (!year || !month || month < 1 || month > 12 || !Number.isInteger(delta)) {
+    throw new Error(`Mês inválido: ${monthKey}`);
+  }
+  const total = year * 12 + (month - 1) + delta;
+  const nextYear = Math.floor(total / 12);
+  const nextMonth = (total % 12) + 1;
+  return `${nextYear}-${pad2(nextMonth)}`;
+}
+
+/** Primeiro e último dia do mês (YYYY-MM-DD), fevereiro incluído. */
+export function monthBounds(monthKey: string): { start: string; end: string; days: number } {
+  const [year, month] = monthKey.split('-').map(Number);
+  if (!year || !month || month < 1 || month > 12) throw new Error(`Mês inválido: ${monthKey}`);
+  const days = new Date(year, month, 0).getDate();
+  return { start: `${monthKey}-01`, end: `${monthKey}-${pad2(days)}`, days };
+}
+
+/**
+ * Data sugerida para um novo lançamento no mês navegado:
+ * mês atual -> hoje; mês passado -> último dia dele; mês futuro -> dia 1.
+ * Assim o lançamento nasce dentro do mês que a pessoa está olhando.
+ */
+export function suggestedDateForMonth(monthKey: string, todayKey: string): string {
+  const todayMonth = monthKeyFromDateKey(todayKey);
+  if (monthKey === todayMonth) return todayKey;
+  const bounds = monthBounds(monthKey);
+  return monthKey < todayMonth ? bounds.end : bounds.start;
+}
+
+export type BalanceTransaction = MonthlyTransaction & {
+  accountId?: string | null;
+};
+
+export type AccountBalance = {
+  /** Saldo inicial + receitas pagas − despesas pagas até hoje. */
+  currentCents: number;
+  /** Pendentes conhecidos (a receber / a vencer), fora do saldo atual. */
+  pendingIncomeCents: number;
+  pendingExpenseCents: number;
+  /** Saldo atual + pendentes. É projeção, não saldo. */
+  projectedCents: number;
+  /** Fechamento do mês navegado: saldo inicial + pagos até o fim dele. */
+  monthClosingCents: number;
+};
+
+/**
+ * Saldo de uma conta. Só entram lançamentos da conta; ignorados ficam
+ * fora de tudo e pendentes nunca entram no saldo atual nem no fechamento.
+ * Compra de cartão sem conta vinculada não mexe em saldo de conta —
+ * ela só sai da conta quando a fatura for paga (fluxo futuro).
+ */
+export function accountBalance(
+  openingBalanceCents: number,
+  accountId: string,
+  rows: BalanceTransaction[],
+  todayKey: string,
+  monthKey: string,
+): AccountBalance {
+  const monthEnd = monthBounds(monthKey).end;
+  let currentCents = openingBalanceCents;
+  let monthClosingCents = openingBalanceCents;
+  let pendingIncomeCents = 0;
+  let pendingExpenseCents = 0;
+  for (const row of rows) {
+    if (row.accountId !== accountId || row.status === 'ignored') continue;
+    const signed = row.kind === 'income' ? row.amountCents : -row.amountCents;
+    if (row.status === 'pending') {
+      if (row.kind === 'income') pendingIncomeCents += row.amountCents;
+      else pendingExpenseCents += row.amountCents;
+      continue;
+    }
+    if (row.date <= todayKey) currentCents += signed;
+    if (row.date <= monthEnd) monthClosingCents += signed;
+  }
+  return {
+    currentCents,
+    pendingIncomeCents,
+    pendingExpenseCents,
+    projectedCents: currentCents + pendingIncomeCents - pendingExpenseCents,
+    monthClosingCents,
+  };
+}
