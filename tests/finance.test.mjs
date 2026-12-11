@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  accountBalance,
+  addMonths,
   currentMonthKey,
   formatDateKey,
   formatMoneyCents,
   fromCents,
   localDateKey,
   monthKeyFromDateKey,
+  monthBounds,
   monthLabel,
+  suggestedDateForMonth,
   toCents,
   totalsForMonth,
 } from '../src/finance.ts';
@@ -103,4 +107,57 @@ test('totalsForMonth separa realizado de a vencer e ignora descartados', () => {
     pendingExpenseCents: 150000,
     pendingCount: 2,
   });
+});
+
+test('addMonths atravessa a virada de ano nos dois sentidos', () => {
+  assert.equal(addMonths('2026-12', 1), '2027-01');
+  assert.equal(addMonths('2027-01', -1), '2026-12');
+  assert.equal(addMonths('2026-06', 12), '2027-06');
+  assert.equal(addMonths('2026-06', -12), '2025-06');
+  assert.equal(addMonths('2026-12', 0), '2026-12');
+});
+
+test('monthBounds fecha fevereiro certo, bissexto ou não', () => {
+  assert.deepEqual(monthBounds('2026-02'), { start: '2026-02-01', end: '2026-02-28', days: 28 });
+  assert.deepEqual(monthBounds('2028-02'), { start: '2028-02-01', end: '2028-02-29', days: 29 });
+  assert.equal(monthBounds('2026-12').end, '2026-12-31');
+});
+
+test('data sugerida nasce dentro do mês navegado', () => {
+  assert.equal(suggestedDateForMonth('2026-12', '2026-12-11'), '2026-12-11');
+  assert.equal(suggestedDateForMonth('2026-11', '2026-12-11'), '2026-11-30');
+  assert.equal(suggestedDateForMonth('2027-01', '2026-12-11'), '2027-01-01');
+});
+
+const balanceRows = [
+  { accountId: 'a1', kind: 'income', date: '2026-11-05', amountCents: 500000, status: 'paid' },
+  { accountId: 'a1', kind: 'expense', date: '2026-12-10', amountCents: 120000, status: 'paid' },
+  { accountId: 'a1', kind: 'expense', date: '2026-12-20', amountCents: 30000, status: 'paid' }, // pago futuro
+  { accountId: 'a1', kind: 'income', date: '2026-12-15', amountCents: 80000, status: 'pending' },
+  { accountId: 'a1', kind: 'expense', date: '2026-12-12', amountCents: 45000, status: 'pending' },
+  { accountId: 'a1', kind: 'expense', date: '2026-12-01', amountCents: 99900, status: 'ignored' },
+  { accountId: 'a2', kind: 'income', date: '2026-12-01', amountCents: 77700, status: 'paid' },
+  { accountId: null, kind: 'expense', date: '2026-12-03', amountCents: 55500, status: 'paid' }, // cartão/sem conta
+];
+
+test('saldo atual: inicial + pagos até hoje, pendente e ignorado fora', () => {
+  const balance = accountBalance(100000, 'a1', balanceRows, '2026-12-11', '2026-12');
+  assert.equal(balance.currentCents, 100000 + 500000 - 120000);
+  assert.equal(balance.pendingIncomeCents, 80000);
+  assert.equal(balance.pendingExpenseCents, 45000);
+  assert.equal(balance.projectedCents, balance.currentCents + 80000 - 45000);
+});
+
+test('fechamento do mês navegado inclui pagos até o fim dele, sem pendentes', () => {
+  const dez = accountBalance(100000, 'a1', balanceRows, '2026-12-11', '2026-12');
+  assert.equal(dez.monthClosingCents, 100000 + 500000 - 120000 - 30000);
+  const nov = accountBalance(100000, 'a1', balanceRows, '2026-12-11', '2026-11');
+  assert.equal(nov.monthClosingCents, 100000 + 500000);
+});
+
+test('saldo inicial negativo e conta sem lançamentos', () => {
+  const balance = accountBalance(-25050, 'a1', [], '2026-12-11', '2026-12');
+  assert.equal(balance.currentCents, -25050);
+  assert.equal(balance.projectedCents, -25050);
+  assert.equal(balance.monthClosingCents, -25050);
 });
