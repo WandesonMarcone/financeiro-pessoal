@@ -41,10 +41,21 @@ para o projeto Free não ser pausado por inatividade.
   e nenhum dado existente apagado ou sobrescrito. Lógica pura testada
   (`tests/backup.test.mjs`: round-trip, dedupe, arquivo inválido, versão
   desconhecida, CSV).
-- Migration idempotente `20261211120000_flux_document_aliases.sql`
-  (RLS por usuário, unique `user_id+raw_description`, sem acesso para
-  `anon`); `test:db` passou a exigir a tabela. **Aplicar em produção é
-  decisão posterior do dono.**
+- Apelidos de documentos: a verificação somente leitura em produção
+  (11/12/2026) mostrou que `flux_document_aliases` já existia (vazia,
+  RLS ativado), mas com schema diferente do assumido pelo app —
+  `alias`/`alias_normalized`/`canonical_name`/`document_type`, unique
+  `user_id+alias_normalized`, sem `raw_description` nem `installment_*`.
+  Ou seja: **salvar apelido estava quebrado em produção** e a primeira
+  versão da migration falharia se aplicada. Correção: app alinhado ao
+  schema real com mapeamento na fronteira do banco (`src/aliases.ts`,
+  testado em `tests/aliases.test.mjs`; formato interno e do backup
+  inalterados) — o apelido volta a funcionar com o merge, sem migration.
+  A migration idempotente `20261211120000_flux_document_aliases.sql`
+  registra o schema real; aplicá-la é quase um no-op, só fecha o acesso
+  de `anon` (hoje com grants amplos) e troca as políticas da role
+  `public` por owner para `authenticated`. `test:db` exige a tabela.
+  **Aplicar em produção continua decisão posterior do dono.**
 - Edge functions revisadas: autenticação e propriedade do documento já
   estavam corretas; a fase 2 adicionou limites de tamanho/tipo
   (texto, imagens de página, arquivo de 20 MB; nota só JPEG/PNG/WebP) e
@@ -55,8 +66,9 @@ para o projeto Free não ser pausado por inatividade.
 
 ## Pendências honestas
 
-1. Aplicar a migration dos apelidos em produção e fazer deploy das edge
-   functions alteradas (decisões do dono).
+1. Aplicar a migration dos apelidos em produção (quase no-op: fecha
+   `anon` e registra o schema real) e fazer deploy das edge functions
+   alteradas (decisões do dono).
 2. Importação de extrato OFX/CSV.
 3. Integração Gmail/Outlook para buscar documentos.
 4. Atualização do `pdfjs-dist` para a linha 6.x, com teste de documento real.
