@@ -11,6 +11,7 @@ descrevem o sistema familiar anterior: o schema antigo continua no banco,
 mas o app atual não o usa. Em caso de divergência, vale o código em `src/`.
 
 Funciona hoje: login com cadastro fechado, backup/restauração,
+importação de extrato OFX/CSV com prévia e dedupe,
 visão geral do mês atual, lançamentos manuais
 (conta/categoria escolhíveis, editar e excluir), contas, cartões, contas
 recorrentes, documentos com upload privado, análise e conferência antes de
@@ -76,14 +77,42 @@ para o projeto Free não ser pausado por inatividade.
   usuário (custo de IA/Drive), `xlsx@0.18.5` antigo e `analyze-receipt`
   legada exigindo vínculo familiar de outubro.
 
+## Importação OFX/CSV (dezembro de 2026)
+
+- Parsers puros em `src/importacao.ts` (testados em
+  `tests/importacao.test.mjs`): OFX 1.x SGML e 2.x XML (STMTTRN,
+  DTPOSTED, TRNAMT, FITID, NAME/MEMO, conta do arquivo só para exibir),
+  CSV com delimitador detectado (`;`/`,`/tab), cabeçalho pt/en,
+  débito/crédito separados ou coluna tipo, datas dd/mm/aaaa e
+  aaaa-mm-dd, valores pt-BR e en; encoding UTF-8 com queda para
+  windows-1252 (latin1 de banco BR). CSV sem cabeçalho reconhecível dá
+  erro claro em vez de adivinhar colunas; linha inválida é reportada
+  sem abortar o arquivo. Limites: 5 MB e 5.000 movimentações.
+- Prévia obrigatória antes de gravar (Lançamentos → Importar OFX/CSV):
+  conta destino, checkbox por linha (marcar/desmarcar todos), categoria
+  editável por linha e resumo (novos, duplicados, totais do que entra).
+  Duplicados por FITID/`external_key` não são selecionáveis (a unique
+  `(user_id, source, external_key)` barraria); duplicados por conteúdo
+  com contagem vêm desmarcados mas podem ser remarcados (compra igual
+  repetida pode ser legítima); duplicados dentro do arquivo também são
+  marcados. Reimportar o mesmo arquivo marca tudo como já importado.
+  Nada existente é apagado ou sobrescrito; se a importação cair no
+  meio, reimportar não duplica.
+- Sugestões sem IA: descrição de exibição pelo apelido conhecido
+  (`flux_document_aliases`) e categoria mais usada no histórico com a
+  mesma descrição normalizada; sem histórico, sem categoria (editável
+  na prévia). Nenhuma categoria nova é inventada.
+- Sem migration: `flux_transactions` já tinha `external_key`, `source`
+  com `ofx`/`csv` e `category_id` opcional. A chave gravada é
+  `ofx|csv:<conta>:<FITID>` ou hash de conteúdo + ocorrência.
+
 ## Pendências honestas
 
 1. Deploy das edge functions alteradas na fase 2 (decisão do dono já
    dada no pacote; a parte dos apelidos foi resolvida com a
    substituição aprovada da tabela vazia e a migration corretiva
    `20261211130000`).
-2. Importação de extrato OFX/CSV.
-3. Integração Gmail/Outlook para buscar documentos.
-4. Atualização do `pdfjs-dist` para a linha 6.x, com teste de documento real.
-5. O keep-alive reduz o risco de pausa do plano Free, sem garantia oficial;
+2. Integração Gmail/Outlook para buscar documentos.
+3. Atualização do `pdfjs-dist` para a linha 6.x, com teste de documento real.
+4. O keep-alive reduz o risco de pausa do plano Free, sem garantia oficial;
    só o plano pago do Supabase garante não pausar.

@@ -23,6 +23,17 @@ dados: as tabelas `flux_*` têm Row Level Security por usuário.
   mesclando sem apagar e sem duplicar o que já existe, com resumo antes de
   confirmar. O arquivo de backup contém dados financeiros: guarde em local
   seguro.
+- Importação de extrato OFX/CSV (Lançamentos → Importar OFX/CSV):
+  arquivo do banco (OFX 1.x/2.x ou CSV com cabeçalho de
+  data/descrição/valor, ou débito/crédito separados; até 5 MB e 5.000
+  movimentações) com **prévia antes de gravar** — conta destino
+  obrigatória, checkbox por linha, categoria editável (sugerida pelo
+  histórico com a mesma descrição) e descrição de exibição pelo apelido
+  conhecido. Duplicados são detectados por FITID/`external_key` e por
+  conteúdo com contagem, vêm desmarcados e reimportar o mesmo arquivo
+  não duplica; nada existente é apagado ou sobrescrito. Sem migration:
+  `flux_transactions` já tinha `external_key`, `source` (`ofx`/`csv`) e
+  categoria opcional.
 - Keep-alive diário (`.github/workflows/supabase-keepalive.yml`, 09:17 de
   Brasília): leituras mínimas na API para o projeto Free não ser pausado
   por inatividade. Custo zero; não é garantia oficial do Supabase — só o
@@ -48,7 +59,6 @@ npm run test:db # checagem local das migrations flux_* (RLS/políticas), sem red
 
 ## Pendências conhecidas
 
-- Importação de extrato OFX/CSV: ainda não existe (a tela diz “Em breve”).
 - Integração com Gmail/Outlook para buscar documentos: ainda não existe.
 - `pdfjs-dist` está na linha 4.x; a atualização para a 6.x é uma PR
   separada, com teste de documento real.
