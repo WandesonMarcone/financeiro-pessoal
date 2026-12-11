@@ -1,24 +1,38 @@
 -- Fase 2: apelidos de documentos (flux_document_aliases).
--- O app já usa esta tabela (listAliases/saveAlias em src/fluxData.ts, com
--- upsert onConflict user_id,raw_description), mas nenhuma migration do
--- repositório a criava. Migration idempotente: pode ser aplicada mesmo se a
--- tabela já existir em produção (criada manualmente), sem apagar dados.
+-- Verificação somente leitura em produção (11/12/2026): a tabela JÁ EXISTE
+-- (criada manualmente, fora das migrations), vazia e com RLS ativado, mas
+-- com schema diferente do que o app assumia:
+--   alias            = descrição bruta como veio no documento
+--   alias_normalized = descrição bruta normalizada (chave do unique)
+--   canonical_name   = nome de exibição escolhido pelo usuário
+--   document_type    = tipo do documento (opcional)
+-- Não existem colunas raw_description nem installment_*; o app foi
+-- alinhado a este schema (mapeamento em src/aliases.ts).
+-- Esta migration registra o schema real de forma idempotente: aplicada em
+-- produção, é quase um no-op — só fecha o acesso de anon (hoje com grants
+-- amplos, incl. TRUNCATE) e troca as 4 políticas na role public por uma
+-- política owner para authenticated. Não apaga dados.
 create table if not exists public.flux_document_aliases (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
-  raw_description text not null,
   alias text not null,
-  installment_current smallint check (installment_current is null or installment_current > 0),
-  installment_total smallint check (installment_total is null or installment_total > 0),
-  created_at timestamptz not null default now()
+  alias_normalized text not null,
+  canonical_name text not null,
+  document_type text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
 );
--- Se a tabela já existia sem alguma coluna, completa sem tocar nos dados.
-alter table public.flux_document_aliases add column if not exists installment_current smallint;
-alter table public.flux_document_aliases add column if not exists installment_total smallint;
-alter table public.flux_document_aliases add column if not exists created_at timestamptz not null default now();
-create unique index if not exists flux_document_aliases_user_raw_uidx
-  on public.flux_document_aliases(user_id, raw_description);
+create unique index if not exists flux_document_aliases_user_alias_norm_key
+  on public.flux_document_aliases(user_id, alias_normalized);
+create index if not exists flux_document_aliases_user_id_idx
+  on public.flux_document_aliases(user_id);
+create index if not exists flux_document_aliases_user_type_idx
+  on public.flux_document_aliases(user_id, document_type);
 alter table public.flux_document_aliases enable row level security;
+drop policy if exists "Users can view own document aliases" on public.flux_document_aliases;
+drop policy if exists "Users can insert own document aliases" on public.flux_document_aliases;
+drop policy if exists "Users can update own document aliases" on public.flux_document_aliases;
+drop policy if exists "Users can delete own document aliases" on public.flux_document_aliases;
 drop policy if exists flux_document_aliases_owner on public.flux_document_aliases;
 create policy flux_document_aliases_owner on public.flux_document_aliases
   for all to authenticated
