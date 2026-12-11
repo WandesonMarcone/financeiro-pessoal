@@ -154,3 +154,26 @@ para o projeto Free não ser pausado por inatividade.
 3. Atualização do `pdfjs-dist` para a linha 6.x, com teste de documento real.
 4. O keep-alive reduz o risco de pausa do plano Free, sem garantia oficial;
    só o plano pago do Supabase garante não pausar.
+
+## Navegação por mês e saldo por conta (dezembro de 2026)
+
+- Mês selecionado global (padrão: mês atual em America/Sao_Paulo),
+  setas anterior/próximo e botão “Hoje”. Visão geral (totais realizado
+  vs a vencer) e lista de lançamentos refletem o mês navegado, com
+  “Nenhum lançamento em <mês>” quando vazio. O bloco Vencimentos
+  continua sobre pendências reais, independente do mês navegado.
+  Novo lançamento sugere data dentro do mês navegado (hoje / último
+  dia / dia 1).
+- Saldo por conta na visão geral: `opening_balance_cents` (já existia
+  em `flux_accounts`, editável no cadastro da conta, pode ser
+  negativo e já viajava no backup — **sem migration**) + receitas
+  pagas − despesas pagas até hoje. Pendentes só na projeção rotulada;
+  ignorados fora de tudo; lançamento sem conta (ex.: compra de cartão
+  importada de fatura) não entra em nenhum saldo, com aviso de
+  contagem. Mês navegado ≠ atual mostra o fechamento do mês por conta
+  (pagos até o fim dele), rotulado à parte do saldo atual.
+- Lógica pura em `src/finance.ts` (`addMonths`, `monthBounds`,
+  `suggestedDateForMonth`, `accountBalance`), testada em
+  `tests/finance.test.mjs`: virada dez→jan, fevereiro bissexto,
+  pendente/ignorado fora do saldo, projeção, fechamento e saldo
+  inicial negativo.

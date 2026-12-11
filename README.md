@@ -9,7 +9,17 @@ dados: as tabelas `flux_*` têm Row Level Security por usuário.
 
 - Login por e-mail/senha (Supabase Auth), **cadastro fechado**: a tela só
   entra e recupera senha; novos usuários só são criados pelo dono no painel.
-- Visão geral com receitas, despesas e saldo **do mês atual**.
+- Visão geral com receitas, despesas e saldo do **mês navegado**
+  (setas ‹ › e botão “Hoje”; padrão: mês atual em America/Sao_Paulo).
+  A lista de lançamentos segue o mesmo mês, com estado vazio honesto.
+  Novo lançamento nasce com data dentro do mês navegado (hoje no mês
+  atual, último dia em mês passado, dia 1 em mês futuro).
+- **Saldo por conta** na visão geral: saldo inicial (editável na conta,
+  pode ser negativo; vai no backup) + receitas pagas − despesas pagas
+  até hoje. Pendentes aparecem só na **projeção**, rotulada e separada;
+  ignorados ficam fora de tudo. Navegando outro mês, cada conta mostra
+  também o **fechamento** daquele mês (só pagos até o fim dele).
+  Compra no cartão não mexe no saldo da conta até a fatura ser paga.
 - Lançamentos manuais com conta e categoria escolhíveis, editáveis e
   excluíveis (valores sempre em centavos no banco).
 - Contas, cartões e recorrências (mensais/anuais) que **geram
