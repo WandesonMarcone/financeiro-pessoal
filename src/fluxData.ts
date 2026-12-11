@@ -10,6 +10,7 @@ import {
 } from './aliases';
 
 export type { FluxAlias } from './aliases';
+import type { ImportSource, PlannedImportRow } from './importacao';
 
 // pdfjs-dist NÃO é importado aqui de propósito: ele (e o worker de ~1,4 MB)
 // só é baixado quando um PDF é realmente preparado para análise, via
@@ -405,4 +406,54 @@ export async function restoreBackup(userId: string, backup: FluxoBackup): Promis
     );
   }
   return plan.summary;
+}
+
+// ---------------------------------------------------------------------------
+// Importação de extrato OFX/CSV (parsers/prévia puros em src/importacao.ts).
+// Insere só as linhas selecionadas na prévia, em lote; se um lote falhar,
+// tenta linha a linha para contar exatamente o que entrou/foi ignorado.
+// A unique (user_id, source, external_key) é a última trava contra
+// duplicar: reimportar o mesmo arquivo não cria lançamento repetido.
+// ---------------------------------------------------------------------------
+
+export type StatementImportResult = { inserted: number; skipped: number; errors: number };
+
+export async function importStatementTransactions(
+  userId: string,
+  accountId: string,
+  source: ImportSource,
+  rows: PlannedImportRow[],
+  fileName: string,
+): Promise<StatementImportResult> {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const client = fluxSupabase;
+  const payload = rows.filter(row => row.selected && row.selectable).map(row => ({
+    user_id: userId,
+    account_id: accountId,
+    category_id: row.category_id,
+    kind: row.kind,
+    description: row.displayDescription,
+    amount_cents: row.amount_cents,
+    occurred_on: row.occurred_on,
+    source,
+    external_key: row.external_key,
+    notes: `Importado de ${fileName}${row.memo ? ` · ${row.memo}` : ''}${row.description !== row.displayDescription ? ` · descrição original: ${row.description}` : ''}`,
+  }));
+  let inserted = 0;
+  let skipped = 0;
+  let errors = 0;
+  for (let start = 0; start < payload.length; start += 200) {
+    const chunk = payload.slice(start, start + 200);
+    const { error } = await client.from('flux_transactions').insert(chunk);
+    if (!error) { inserted += chunk.length; continue; }
+    // Lote falhou (ex.: uma chave já existia): linha a linha para não
+    // perder as boas e contar duplicados/erros com exatidão.
+    for (const row of chunk) {
+      const { error: rowError } = await client.from('flux_transactions').insert(row);
+      if (!rowError) inserted += 1;
+      else if ((rowError as { code?: string }).code === '23505') skipped += 1;
+      else errors += 1;
+    }
+  }
+  return { inserted, skipped, errors };
 }
