@@ -4,13 +4,18 @@ import {
   createBackup, parseBackup, planRestore,
   type BackupData, type FluxoBackup, type RestoreSummary,
 } from './backup';
+import {
+  aliasFromDbRow, aliasToDbRow,
+  type FluxAlias, type FluxAliasDbRow,
+} from './aliases';
+
+export type { FluxAlias } from './aliases';
 
 // pdfjs-dist NÃO é importado aqui de propósito: ele (e o worker de ~1,4 MB)
 // só é baixado quando um PDF é realmente preparado para análise, via
 // import dinâmico em preparePdfForAnalysis.
 
 export type FluxTransaction = { id?: string; user_id: string; account_id?: string | null; category_id?: string | null; kind: 'income' | 'expense' | 'transfer'; description: string; amount_cents: number; occurred_on: string; source?: 'manual' | 'ofx' | 'csv' | 'email' | 'document'; external_key?: string | null; notes?: string | null };
-export type FluxAlias = { id?: string; user_id: string; raw_description: string; alias: string; installment_current?: number | null; installment_total?: number | null };
 export type FluxAccount = { id?: string; user_id: string; name: string; institution?: string | null; pix_key?: string | null; account_type?: 'checking' | 'savings' | 'wallet' | 'cash' | 'other'; opening_balance_cents?: number; active?: boolean };
 export type FluxCategory = { id?: string; user_id: string; name: string; kind: 'income' | 'expense'; parent_id?: string | null; slug?: string | null; color?: string | null; is_system?: boolean; sort_order?: number };
 export type FluxCreditCard = { id?: string; user_id: string; name: string; institution?: string | null; last_four?: string | null; limit_cents?: number; closing_day?: number | null; due_day?: number | null; active?: boolean };
@@ -132,15 +137,20 @@ export async function updateDocument(documentId: string, userId: string, patch: 
   if (error) throw error;
   return data as FluxDocument;
 }
+// A tabela real usa alias/alias_normalized/canonical_name (sem
+// raw_description); o mapeamento fica em src/aliases.ts.
 export async function listAliases(userId: string) {
   if (!fluxSupabase) return [] as FluxAlias[];
   const { data, error } = await fluxSupabase.from('flux_document_aliases').select('*').eq('user_id', userId);
-  if (error) throw error; return (data ?? []) as FluxAlias[];
+  if (error) throw error;
+  return ((data ?? []) as FluxAliasDbRow[]).map(aliasFromDbRow);
 }
 export async function saveAlias(alias: FluxAlias) {
   if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
-  const { data, error } = await fluxSupabase.from('flux_document_aliases').upsert(alias, { onConflict: 'user_id,raw_description' }).select().single();
-  if (error) throw error; return data as FluxAlias;
+  const { data, error } = await fluxSupabase.from('flux_document_aliases')
+    .upsert(aliasToDbRow(alias), { onConflict: 'user_id,alias_normalized' })
+    .select().single();
+  if (error) throw error; return aliasFromDbRow(data as FluxAliasDbRow);
 }
 export async function importDocumentTransactions(document: FluxDocument, categories: FluxCategory[], aliases: FluxAlias[]) {
   if (!fluxSupabase || !document.id) throw new Error('Documento ou Supabase indisponível.');
@@ -284,7 +294,12 @@ export async function fetchBackupData(userId: string): Promise<BackupData> {
       fetchAllRows('flux_documents', userId),
     ]);
   return {
-    accounts, categories, creditCards, recurring, transactions, aliases, documents,
+    accounts, categories, creditCards, recurring, transactions,
+    // Do banco (alias/canonical_name) para o formato do backup
+    // (raw_description/alias); sem isso o próprio backup exportado
+    // não passaria na validação da restauração.
+    aliases: (aliases as unknown as FluxAliasDbRow[]).map(aliasFromDbRow),
+    documents,
   } as unknown as BackupData;
 }
 
@@ -362,11 +377,9 @@ export async function restoreBackup(userId: string, backup: FluxoBackup): Promis
       insertedSoFar += 1;
     }
     for (const row of plan.aliasesToInsert) {
-      const { error } = await client.from('flux_document_aliases').insert({
-        user_id: userId, raw_description: row.raw_description, alias: row.alias,
-        installment_current: row.installment_current ?? null,
-        installment_total: row.installment_total ?? null,
-      });
+      const { error } = await client.from('flux_document_aliases').insert(
+        aliasToDbRow({ user_id: userId, raw_description: row.raw_description, alias: row.alias }),
+      );
       if (error) throw error;
       insertedSoFar += 1;
     }
