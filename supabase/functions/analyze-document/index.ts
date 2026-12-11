@@ -33,8 +33,6 @@ const dateValue = (value: unknown) => {
   if (br) return `${br[3]}-${br[2].padStart(2, "0")}-${br[1].padStart(2, "0")}`;
   return raw;
 };
-function base64(bytes: Uint8Array) { let text = ""; for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(text); }
-function fileData(type: string, bytes: Uint8Array) { return `data:${type || "application/octet-stream"};base64,${base64(bytes)}`; }
 
 const monthNames = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
 const googleJson = () => {
@@ -60,14 +58,14 @@ async function googleAccessToken() {
   const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(data));
   const assertion = `${data}.${b64url(String.fromCharCode(...new Uint8Array(signature)))}`;
   const response = await fetch("https://oauth2.googleapis.com/token", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion }) });
-  if (!response.ok) throw new Error(`Google OAuth ${response.status}: ${(await response.text()).slice(0, 160)}`);
+  if (!response.ok) throw new Error(`Google OAuth indisponível (${response.status}).`);
   const body = await response.json() as { access_token?: string };
   if (!body.access_token) throw new Error("Google não retornou access_token.");
   return body.access_token;
 }
 async function googleApi(path: string, token: string, init: RequestInit = {}) {
   const response = await fetch(`https://www.googleapis.com${path}`, { ...init, headers: { Authorization: `Bearer ${token}`, ...(init.headers ?? {}) } });
-  if (!response.ok) throw new Error(`Google API ${response.status}: ${(await response.text()).slice(0, 220)}`);
+  if (!response.ok) throw new Error(`Google API indisponível (${response.status}).`);
   return response;
 }
 const driveQ = (value: string) => value.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
@@ -200,7 +198,7 @@ async function providerFetch(url: string, init: RequestInit) {
 
 async function analyzeWithGroq(key: string, images: PageImage[], text: string) {
   const response = await providerFetch("https://api.groq.com/openai/v1/chat/completions", { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" }, body: JSON.stringify({ model: "qwen/qwen3.8-27b", temperature: 0, max_completion_tokens: 3000, response_format: { type: "json_object" }, messages: [{ role: "system", content: prompt }, { role: "user", content: [{ type: "text", text: text || "Leia cuidadosamente as páginas anexadas." }, ...imageContent(images)] }] }) });
-  if (!response.ok) throw new Error(`Groq ${response.status}: ${(await response.text()).slice(0, 180)}`);
+  if (!response.ok) throw new Error(`Groq indisponível (${response.status}).`);
   const body = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
   const content = body.choices?.[0]?.message?.content;
   if (!content) throw new Error("Groq não retornou análise.");
@@ -209,7 +207,7 @@ async function analyzeWithGroq(key: string, images: PageImage[], text: string) {
 
 async function analyzeWithOpenRouter(key: string, images: PageImage[], text: string) {
   const response = await providerFetch("https://openrouter.ai/api/v1/chat/completions", { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", "HTTP-Referer": "https://wandesonmarcone.github.io/financeiro-pessoal/", "X-Title": "Fluxo - Finanças pessoais" }, body: JSON.stringify({ model: "openrouter/free", temperature: 0, max_tokens: 3000, response_format: { type: "json_object" }, messages: [{ role: "system", content: prompt }, { role: "user", content: [{ type: "text", text: text || "Leia cuidadosamente as páginas anexadas." }, ...imageContent(images)] }] }) });
-  if (!response.ok) throw new Error(`OpenRouter ${response.status}: ${(await response.text()).slice(0, 180)}`);
+  if (!response.ok) throw new Error(`OpenRouter indisponível (${response.status}).`);
   const body = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
   const content = body.choices?.[0]?.message?.content;
   if (!content) throw new Error("OpenRouter não retornou análise.");
@@ -280,12 +278,29 @@ Deno.serve(async (req) => {
     const client = createClient(Deno.env.get("SUPABASE_URL")!, keys.default ?? Deno.env.get("SUPABASE_ANON_KEY")!, { global: { headers: { Authorization: authorization } } });
     const { data: { user }, error: userError } = await client.auth.getUser();
     if (userError || !user) return json({ error: "Sessão inválida." }, 401);
-    const { document_id, page_images = [], extracted_text = "", action } = await req.json() as { document_id?: string; page_images?: PageImage[]; extracted_text?: string; action?: string };
-    if (!document_id) return json({ error: "Documento não informado." }, 400);
+    const payload = await req.json().catch(() => null) as { document_id?: unknown; page_images?: unknown; extracted_text?: unknown; action?: unknown } | null;
+    if (!payload || typeof payload.document_id !== "string" || !payload.document_id) return json({ error: "Documento não informado." }, 400);
+    const document_id = payload.document_id;
+    const action = payload.action;
+    if (action !== undefined && action !== "sync_only") return json({ error: "Ação não suportada." }, 400);
+    const extracted_text = typeof payload.extracted_text === "string" ? payload.extracted_text : "";
+    if (extracted_text.length > 200_000) return json({ error: "Texto extraído grande demais para análise.", code: "text_too_large" }, 413);
+    const rawImages = Array.isArray(payload.page_images) ? payload.page_images : [];
+    if (rawImages.length > 3) return json({ error: "O documento excede o limite seguro de três páginas por análise.", code: "too_many_pages" }, 422);
+    const page_images: PageImage[] = [];
+    for (const image of rawImages) {
+      const dataUrl = (image as PageImage)?.data_url;
+      const page = (image as PageImage)?.page;
+      if (typeof dataUrl !== "string" || !/^data:image\/(jpeg|png|webp);base64,/.test(dataUrl) || dataUrl.length > 3_000_000 || !Number.isInteger(page) || page < 1 || page > 50) {
+        return json({ error: "Imagem de página inválida ou grande demais.", code: "invalid_page_image" }, 422);
+      }
+      page_images.push({ data_url: dataUrl, page });
+    }
     const { data: document, error: documentError } = await client.from("flux_documents").select("*").eq("id", document_id).eq("user_id", user.id).single();
     if (documentError || !document?.storage_path) return json({ error: "Documento não encontrado." }, 404);
     const { data: blob, error: downloadError } = await client.storage.from("flux-financial-documents").download(document.storage_path);
     if (downloadError || !blob) return json({ error: "Não foi possível ler o arquivo privado." }, 502);
+    if (blob.size > 20 * 1024 * 1024) return json({ error: "Arquivo grande demais para análise (limite de 20 MB).", code: "file_too_large" }, 413);
     const bytes = new Uint8Array(await blob.arrayBuffer());
     if (action === "sync_only") {
       const extracted = (document.extracted_data ?? {}) as Record<string, unknown>;
@@ -341,9 +356,8 @@ Deno.serve(async (req) => {
     if (updateError) throw updateError;
     return json({ document_id, status: "review", extracted_data: { ...extracted, google_sync: googleSync } });
   } catch (error) {
+    // Detalhe só no log do servidor; a resposta não expõe erro interno.
     console.error("Document analysis error", error instanceof Error ? error.message : "unknown");
-    const detail = error instanceof Error ? error.message : "erro desconhecido";
-    console.error("Document analysis error", detail);
-    return json({ error: "Não foi possível analisar o documento.", code: "analysis_failed", detail }, 502);
+    return json({ error: "Não foi possível analisar o documento.", code: "analysis_failed" }, 502);
   }
 });
