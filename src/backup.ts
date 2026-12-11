@@ -3,6 +3,8 @@
 // planeja a mesclagem sem duplicar e gera o CSV. Testado em
 // tests/backup.test.mjs com node:test.
 
+import { normalizeAlias } from './aliases.ts';
+
 export const BACKUP_FORMAT = 'fluxo-backup';
 export const BACKUP_VERSION = 1;
 
@@ -31,7 +33,6 @@ export type BackupTransaction = {
 };
 export type BackupAlias = {
   id?: string; raw_description: string; alias: string;
-  installment_current?: number | null; installment_total?: number | null;
 };
 /** Metadados do documento. O arquivo binário NÃO entra no backup. */
 export type BackupDocument = Record<string, unknown> & { id?: string; file_name?: string };
@@ -315,14 +316,17 @@ export function planRestore(backup: FluxoBackup, existing: BackupData): RestoreP
     }
   }
 
-  const existingAliases = new Set(existing.aliases.map((row) => row.raw_description));
+  const existingAliases = new Set(
+    existing.aliases.map((row) => normalizeAlias(row.raw_description)),
+  );
   const aliasesToInsert: BackupAlias[] = [];
   for (const row of data.aliases) {
-    if (existingAliases.has(row.raw_description)) {
+    const key = normalizeAlias(row.raw_description);
+    if (existingAliases.has(key)) {
       summary.aliases.skipped += 1;
     } else {
       aliasesToInsert.push(row);
-      existingAliases.add(row.raw_description);
+      existingAliases.add(key);
       summary.aliases.inserted += 1;
     }
   }
