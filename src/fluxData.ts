@@ -1,12 +1,21 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { localDateKey } from './finance';
+import {
+  createBackup, parseBackup, planRestore,
+  type BackupData, type FluxoBackup, type RestoreSummary,
+} from './backup';
+import {
+  aliasFromDbRow, aliasToDbRow,
+  type FluxAlias, type FluxAliasDbRow,
+} from './aliases';
+
+export type { FluxAlias } from './aliases';
 
 // pdfjs-dist NÃO é importado aqui de propósito: ele (e o worker de ~1,4 MB)
 // só é baixado quando um PDF é realmente preparado para análise, via
 // import dinâmico em preparePdfForAnalysis.
 
 export type FluxTransaction = { id?: string; user_id: string; account_id?: string | null; category_id?: string | null; kind: 'income' | 'expense' | 'transfer'; description: string; amount_cents: number; occurred_on: string; source?: 'manual' | 'ofx' | 'csv' | 'email' | 'document'; external_key?: string | null; notes?: string | null };
-export type FluxAlias = { id?: string; user_id: string; raw_description: string; alias: string; installment_current?: number | null; installment_total?: number | null };
 export type FluxAccount = { id?: string; user_id: string; name: string; institution?: string | null; pix_key?: string | null; account_type?: 'checking' | 'savings' | 'wallet' | 'cash' | 'other'; opening_balance_cents?: number; active?: boolean };
 export type FluxCategory = { id?: string; user_id: string; name: string; kind: 'income' | 'expense'; parent_id?: string | null; slug?: string | null; color?: string | null; is_system?: boolean; sort_order?: number };
 export type FluxCreditCard = { id?: string; user_id: string; name: string; institution?: string | null; last_four?: string | null; limit_cents?: number; closing_day?: number | null; due_day?: number | null; active?: boolean };
@@ -128,15 +137,20 @@ export async function updateDocument(documentId: string, userId: string, patch: 
   if (error) throw error;
   return data as FluxDocument;
 }
+// A tabela real usa alias/alias_normalized/canonical_name (sem
+// raw_description); o mapeamento fica em src/aliases.ts.
 export async function listAliases(userId: string) {
   if (!fluxSupabase) return [] as FluxAlias[];
   const { data, error } = await fluxSupabase.from('flux_document_aliases').select('*').eq('user_id', userId);
-  if (error) throw error; return (data ?? []) as FluxAlias[];
+  if (error) throw error;
+  return ((data ?? []) as FluxAliasDbRow[]).map(aliasFromDbRow);
 }
 export async function saveAlias(alias: FluxAlias) {
   if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
-  const { data, error } = await fluxSupabase.from('flux_document_aliases').upsert(alias, { onConflict: 'user_id,raw_description' }).select().single();
-  if (error) throw error; return data as FluxAlias;
+  const { data, error } = await fluxSupabase.from('flux_document_aliases')
+    .upsert(aliasToDbRow(alias), { onConflict: 'user_id,alias_normalized' })
+    .select().single();
+  if (error) throw error; return aliasFromDbRow(data as FluxAliasDbRow);
 }
 export async function importDocumentTransactions(document: FluxDocument, categories: FluxCategory[], aliases: FluxAlias[]) {
   if (!fluxSupabase || !document.id) throw new Error('Documento ou Supabase indisponível.');
@@ -253,4 +267,142 @@ export async function syncDocumentDrive(documentId: string) {
   const { data, error } = await fluxSupabase.functions.invoke('analyze-document', { body: { document_id: documentId, action: 'sync_only' } });
   if (error) throw error;
   return data as { document_id: string; google_sync: { status: string; error?: string } };
+}
+
+// ---------------------------------------------------------------------------
+// Backup completo e restauração mesclada (lógica pura em src/backup.ts).
+// A restauração nunca apaga nem sobrescreve: só insere o que falta, com
+// dedupe por conteúdo/external_key. Se cair no meio, rodar de novo é seguro.
+// ---------------------------------------------------------------------------
+
+async function fetchAllRows(table: string, userId: string) {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const { data, error } = await fluxSupabase.from(table).select('*').eq('user_id', userId);
+  if (error) throw error;
+  return (data ?? []) as Array<Record<string, unknown>>;
+}
+
+export async function fetchBackupData(userId: string): Promise<BackupData> {
+  const [accounts, categories, creditCards, recurring, transactions, aliases, documents] =
+    await Promise.all([
+      fetchAllRows('flux_accounts', userId),
+      fetchAllRows('flux_categories', userId),
+      fetchAllRows('flux_credit_cards', userId),
+      fetchAllRows('flux_recurring_transactions', userId),
+      fetchAllRows('flux_transactions', userId),
+      fetchAllRows('flux_document_aliases', userId),
+      fetchAllRows('flux_documents', userId),
+    ]);
+  return {
+    accounts, categories, creditCards, recurring, transactions,
+    // Do banco (alias/canonical_name) para o formato do backup
+    // (raw_description/alias); sem isso o próprio backup exportado
+    // não passaria na validação da restauração.
+    aliases: (aliases as unknown as FluxAliasDbRow[]).map(aliasFromDbRow),
+    documents,
+  } as unknown as BackupData;
+}
+
+export async function exportBackup(userId: string): Promise<FluxoBackup> {
+  return createBackup(await fetchBackupData(userId), new Date().toISOString());
+}
+
+/** Valida o arquivo e mostra o que entraria, sem gravar nada. */
+export async function prepareRestore(userId: string, fileText: string) {
+  const backup = parseBackup(fileText);
+  const plan = planRestore(backup, await fetchBackupData(userId));
+  return { backup, summary: plan.summary };
+}
+
+export async function restoreBackup(userId: string, backup: FluxoBackup): Promise<RestoreSummary> {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const client = fluxSupabase;
+  const plan = planRestore(backup, await fetchBackupData(userId));
+  const accountIdMap = new Map(plan.accountIdMap);
+  const categoryIdMap = new Map(plan.categoryIdMap);
+  let insertedSoFar = 0;
+  const remap = (map: Map<string, string>, id: string | null | undefined) =>
+    (id ? map.get(id) ?? null : null);
+  try {
+    for (const row of plan.accountsToInsert) {
+      const { data, error } = await client.from('flux_accounts').insert({
+        user_id: userId, name: row.name, institution: row.institution ?? null,
+        pix_key: row.pix_key ?? null, account_type: row.account_type || 'checking',
+        opening_balance_cents: row.opening_balance_cents ?? 0, active: row.active ?? true,
+      }).select().single();
+      if (error) throw error;
+      if (row.id) accountIdMap.set(row.id, (data as FluxAccount).id!);
+      insertedSoFar += 1;
+    }
+    // Categorias: raízes primeiro, depois filhas (parent_id remapeado).
+    const pendingCategories = [...plan.categoriesToInsert];
+    for (let pass = 0; pass < 3 && pendingCategories.length; pass += 1) {
+      const ready = pendingCategories.filter(
+        (row) => !row.parent_id || categoryIdMap.has(row.parent_id) || pass === 2,
+      );
+      for (const row of ready) {
+        const { data, error } = await client.from('flux_categories').insert({
+          user_id: userId, name: row.name, kind: row.kind,
+          parent_id: remap(categoryIdMap, row.parent_id),
+          slug: row.slug ?? null, color: row.color ?? null,
+          is_system: row.is_system ?? false, sort_order: row.sort_order ?? 0,
+        }).select().single();
+        if (error) throw error;
+        if (row.id) categoryIdMap.set(row.id, (data as FluxCategory).id!);
+        insertedSoFar += 1;
+        pendingCategories.splice(pendingCategories.indexOf(row), 1);
+      }
+    }
+    for (const row of plan.creditCardsToInsert) {
+      const { error } = await client.from('flux_credit_cards').insert({
+        user_id: userId, name: row.name, institution: row.institution ?? null,
+        last_four: row.last_four ?? null, limit_cents: row.limit_cents ?? 0,
+        closing_day: row.closing_day ?? null, due_day: row.due_day ?? null,
+        active: row.active ?? true,
+      });
+      if (error) throw error;
+      insertedSoFar += 1;
+    }
+    for (const row of plan.recurringToInsert) {
+      const { error } = await client.from('flux_recurring_transactions').insert({
+        user_id: userId,
+        account_id: remap(accountIdMap, row.account_id),
+        category_id: remap(categoryIdMap, row.category_id),
+        kind: row.kind, description: row.description, amount_cents: row.amount_cents,
+        frequency: row.frequency || 'monthly', day_of_month: row.day_of_month ?? null,
+        next_due_on: row.next_due_on, variable_amount: row.variable_amount ?? false,
+        active: row.active ?? true, notes: row.notes ?? null,
+      });
+      if (error) throw error;
+      insertedSoFar += 1;
+    }
+    for (const row of plan.aliasesToInsert) {
+      const { error } = await client.from('flux_document_aliases').insert(
+        aliasToDbRow({ user_id: userId, raw_description: row.raw_description, alias: row.alias }),
+      );
+      if (error) throw error;
+      insertedSoFar += 1;
+    }
+    const transactionRows = plan.transactionsToInsert.map((row) => ({
+      user_id: userId,
+      account_id: remap(accountIdMap, row.account_id),
+      category_id: remap(categoryIdMap, row.category_id),
+      kind: row.kind, description: row.description, amount_cents: row.amount_cents,
+      occurred_on: row.occurred_on, source: row.source || 'manual',
+      external_key: row.external_key ?? null, notes: row.notes ?? null,
+    }));
+    for (let start = 0; start < transactionRows.length; start += 100) {
+      const chunk = transactionRows.slice(start, start + 100);
+      const { error } = await client.from('flux_transactions').insert(chunk);
+      if (error) throw error;
+      insertedSoFar += chunk.length;
+    }
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : 'erro desconhecido';
+    throw new Error(
+      `Restauração interrompida (${detail}). Já entraram ${insertedSoFar} registro(s); ` +
+      'nada foi apagado e importar o mesmo arquivo de novo não duplica o que já entrou.',
+    );
+  }
+  return plan.summary;
 }

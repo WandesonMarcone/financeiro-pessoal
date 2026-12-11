@@ -7,7 +7,8 @@ dados: as tabelas `flux_*` têm Row Level Security por usuário.
 
 ## O que existe hoje
 
-- Login por e-mail/senha (Supabase Auth).
+- Login por e-mail/senha (Supabase Auth), **cadastro fechado**: a tela só
+  entra e recupera senha; novos usuários só são criados pelo dono no painel.
 - Visão geral com receitas, despesas e saldo **do mês atual**.
 - Lançamentos manuais com conta e categoria escolhíveis, editáveis e
   excluíveis (valores sempre em centavos no banco).
@@ -15,6 +16,13 @@ dados: as tabelas `flux_*` têm Row Level Security por usuário.
 - Documentos: upload privado (PDF e outros), leitura/análise do documento,
   conferência antes de importar lançamentos e sincronização com o Drive.
   O leitor de PDF só é baixado quando um documento é aberto para análise.
+- Backup e restauração (Configurações): exportar backup completo em JSON
+  (contas, categorias, cartões, recorrentes, lançamentos, apelidos e
+  metadados de documentos — **os arquivos dos documentos não entram**),
+  exportar lançamentos em CSV para planilha e importar um backup do Fluxo
+  mesclando sem apagar e sem duplicar o que já existe, com resumo antes de
+  confirmar. O arquivo de backup contém dados financeiros: guarde em local
+  seguro.
 - Keep-alive diário (`.github/workflows/supabase-keepalive.yml`, 09:17 de
   Brasília): leituras mínimas na API para o projeto Free não ser pausado
   por inatividade. Custo zero; não é garantia oficial do Supabase — só o
@@ -44,9 +52,22 @@ npm run test:db # checagem local das migrations flux_* (RLS/políticas), sem red
 - Integração com Gmail/Outlook para buscar documentos: ainda não existe.
 - `pdfjs-dist` está na linha 4.x; a atualização para a 6.x é uma PR
   separada, com teste de documento real.
-- A tabela `flux_document_aliases` é usada pelo app, mas nenhuma migration
-  deste repositório a cria; criar/aplicar essa migration é uma decisão à
-  parte (a checagem `test:db` avisa sobre isso).
+- A tabela de apelidos `flux_document_aliases` **já existia em produção**
+  (verificado somente leitura em 11/12/2026, vazia e com RLS), mas com
+  schema diferente do que o app assumia (`alias`/`alias_normalized`/
+  `canonical_name`, sem `raw_description`): salvar apelido estava
+  quebrado em produção. A fase 2 alinhou o app ao schema real
+  (mapeamento em `src/aliases.ts`), então o apelido volta a funcionar
+  com o merge, sem precisar de migration. A migration
+  `20261211120000_flux_document_aliases.sql` registra esse schema de
+  forma idempotente; aplicá-la em produção é quase um no-op — só fecha
+  o acesso de `anon` e troca as políticas para `authenticated`
+  (decisão do dono; a checagem `test:db` exige a tabela nas migrations).
+- Edge functions: a fase 2 limitou tamanhos/tipos aceitos e parou de expor
+  detalhe interno de erro nas respostas — **vale após o deploy das funções**.
+  Registrado sem correção: não há limite de análises por usuário (custo de
+  IA/Drive), a biblioteca `xlsx@0.18.5` é antiga e a função legada
+  `analyze-receipt` ainda exige vínculo familiar do sistema de outubro.
 - Os documentos em `docs/` de outubro de 2026 descrevem o sistema familiar
   anterior. O schema antigo continua no banco, mas o app atual não o usa;
   vale o código em `src/` e este README. Veja `docs/PROGRESSO.md`.

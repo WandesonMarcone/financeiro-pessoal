@@ -10,7 +10,8 @@ publicado no GitHub Pages. Os documentos de outubro de 2026 nesta pasta
 descrevem o sistema familiar anterior: o schema antigo continua no banco,
 mas o app atual não o usa. Em caso de divergência, vale o código em `src/`.
 
-Funciona hoje: login, visão geral do mês atual, lançamentos manuais
+Funciona hoje: login com cadastro fechado, backup/restauração,
+visão geral do mês atual, lançamentos manuais
 (conta/categoria escolhíveis, editar e excluir), contas, cartões, contas
 recorrentes, documentos com upload privado, análise e conferência antes de
 importar, e sincronização de documentos com o Drive.
@@ -30,12 +31,46 @@ para o projeto Free não ser pausado por inatividade.
 - Leitor de PDF fora do pacote inicial (carregamento preguiçoso).
 - Dependências menores atualizadas; `pdfjs-dist` 4→6 fica para PR separada.
 
+## Fase 2 de atualização (dezembro de 2026)
+
+- Cadastro fechado no app: a tela de login só entra e recupera senha
+  (fechar também nas configurações de Auth do Supabase é passo do dono).
+- Backup completo em JSON (sem os arquivos dos documentos, só metadados),
+  CSV de lançamentos para planilha e restauração mesclada com dedupe por
+  conteúdo/`external_key`, remapeamento de IDs, resumo antes de confirmar
+  e nenhum dado existente apagado ou sobrescrito. Lógica pura testada
+  (`tests/backup.test.mjs`: round-trip, dedupe, arquivo inválido, versão
+  desconhecida, CSV).
+- Apelidos de documentos: a verificação somente leitura em produção
+  (11/12/2026) mostrou que `flux_document_aliases` já existia (vazia,
+  RLS ativado), mas com schema diferente do assumido pelo app —
+  `alias`/`alias_normalized`/`canonical_name`/`document_type`, unique
+  `user_id+alias_normalized`, sem `raw_description` nem `installment_*`.
+  Ou seja: **salvar apelido estava quebrado em produção** e a primeira
+  versão da migration falharia se aplicada. Correção: app alinhado ao
+  schema real com mapeamento na fronteira do banco (`src/aliases.ts`,
+  testado em `tests/aliases.test.mjs`; formato interno e do backup
+  inalterados) — o apelido volta a funcionar com o merge, sem migration.
+  A migration idempotente `20261211120000_flux_document_aliases.sql`
+  registra o schema real; aplicá-la é quase um no-op, só fecha o acesso
+  de `anon` (hoje com grants amplos) e troca as políticas da role
+  `public` por owner para `authenticated`. `test:db` exige a tabela.
+  **Aplicar em produção continua decisão posterior do dono.**
+- Edge functions revisadas: autenticação e propriedade do documento já
+  estavam corretas; a fase 2 adicionou limites de tamanho/tipo
+  (texto, imagens de página, arquivo de 20 MB; nota só JPEG/PNG/WebP) e
+  removeu o detalhe interno de erro das respostas. **Só vale após deploy
+  das funções.** Registrado sem correção: sem limite de análises por
+  usuário (custo de IA/Drive), `xlsx@0.18.5` antigo e `analyze-receipt`
+  legada exigindo vínculo familiar de outubro.
+
 ## Pendências honestas
 
-1. Importação de extrato OFX/CSV (fase 2).
-2. Integração Gmail/Outlook para buscar documentos.
-3. Atualização do `pdfjs-dist` para a linha 6.x, com teste de documento real.
-4. `flux_document_aliases` é usada pelo app, mas não há migration dela neste
-   repositório; criar e aplicar a migration é decisão à parte.
+1. Aplicar a migration dos apelidos em produção (quase no-op: fecha
+   `anon` e registra o schema real) e fazer deploy das edge functions
+   alteradas (decisões do dono).
+2. Importação de extrato OFX/CSV.
+3. Integração Gmail/Outlook para buscar documentos.
+4. Atualização do `pdfjs-dist` para a linha 6.x, com teste de documento real.
 5. O keep-alive reduz o risco de pausa do plano Free, sem garantia oficial;
    só o plano pago do Supabase garante não pausar.
