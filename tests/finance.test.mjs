@@ -61,17 +61,46 @@ test('totalsForMonth soma só o mês pedido, em centavos', () => {
     expenseCents: 38640,
     balanceCents: 381360,
     count: 3,
+    pendingIncomeCents: 0,
+    pendingExpenseCents: 0,
+    pendingCount: 0,
   });
   assert.deepEqual(totalsForMonth(rows, '2027-02'), {
     incomeCents: 0,
     expenseCents: 0,
     balanceCents: 0,
     count: 0,
+    pendingIncomeCents: 0,
+    pendingExpenseCents: 0,
+    pendingCount: 0,
   });
   assert.deepEqual(totalsForMonth([], '2026-12'), {
     incomeCents: 0,
     expenseCents: 0,
     balanceCents: 0,
     count: 0,
+    pendingIncomeCents: 0,
+    pendingExpenseCents: 0,
+    pendingCount: 0,
+  });
+});
+
+test('totalsForMonth separa realizado de a vencer e ignora descartados', () => {
+  const rows = [
+    { kind: 'income', date: '2026-12-05', amountCents: 420000, status: 'paid' },
+    { kind: 'expense', date: '2026-12-10', amountCents: 150000, status: 'pending' },
+    { kind: 'income', date: '2026-12-20', amountCents: 50000, status: 'pending' },
+    { kind: 'expense', date: '2026-12-15', amountCents: 99900, status: 'ignored' },
+    // Sem status (banco anterior à migration): conta como realizado.
+    { kind: 'expense', date: '2026-12-02', amountCents: 28640 },
+  ];
+  assert.deepEqual(totalsForMonth(rows, '2026-12'), {
+    incomeCents: 420000,
+    expenseCents: 28640,
+    balanceCents: 391360,
+    count: 2,
+    pendingIncomeCents: 50000,
+    pendingExpenseCents: 150000,
+    pendingCount: 2,
   });
 });
