@@ -53,6 +53,44 @@ if (!sql.includes('revoke all on public.flux_document_aliases from anon')) {
   failures.push('flux_document_aliases: revoke de anon não encontrado');
 }
 
+// Corretiva de substituição (20261211130000): a tabela em produção foi
+// recriada no schema antigo entre a verificação e a aplicação. O
+// DROP TABLE dessa migration só é aceito atrás da trava de tabela
+// vazia — detectar o schema antigo via information_schema, contar as
+// linhas e abortar com exceção se houver qualquer linha. Sem a trava,
+// a checagem falha; não é uma liberação genérica de drop.
+const corretiva = files.find((name) => name.includes('flux_document_aliases_substituicao'));
+if (!corretiva) {
+  failures.push('flux_document_aliases: migration corretiva de substituição não encontrada');
+} else {
+  const texto = readFileSync(join(dir, corretiva), 'utf8').toLowerCase();
+  const trava = [
+    "column_name = 'raw_description'",
+    "column_name = 'alias_normalized'",
+    'select count(*) from public.flux_document_aliases',
+    'if linhas > 0 then',
+    'raise exception',
+  ];
+  for (const trecho of trava) {
+    if (!texto.includes(trecho)) {
+      failures.push(`flux_document_aliases: trava da corretiva sem "${trecho}"`);
+    }
+  }
+  const posTrava = texto.indexOf('if linhas > 0 then');
+  const posDrop = texto.indexOf('drop table public.flux_document_aliases');
+  if (posDrop === -1 || posTrava === -1 || posDrop < posTrava) {
+    failures.push('flux_document_aliases: DROP TABLE da corretiva fora/depois da trava de tabela vazia');
+  }
+}
+// Nenhuma outra migration pode dropar tabela flux_*.
+for (const name of files) {
+  if (name === corretiva) continue;
+  const texto = readFileSync(join(dir, name), 'utf8').toLowerCase();
+  if (/drop table (if exists )?public\.flux_/.test(texto)) {
+    failures.push(`${name}: DROP TABLE de tabela flux_* fora da corretiva com trava`);
+  }
+}
+
 if (!sql.includes('auth.uid()')) {
   failures.push('nenhuma política usa auth.uid()');
 }
