@@ -1,0 +1,61 @@
+name: Keep-alive do Supabase
+
+# O projeto Supabase (plano Free) é pausado após ~7 dias sem atividade
+# suficiente no banco. Este workflow faz algumas leituras mínimas por dia
+# na API para manter o projeto ativo. As tabelas têm RLS por usuário, então
+# a chave publicável não enxerga nenhum dado — a leitura só gera atividade.
+# Custo: zero (repositório público, runner padrão do GitHub Actions).
+
+on:
+  schedule:
+    # Diário às 12:17 UTC = 09:17 em Brasília.
+    - cron: '17 12 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: supabase-keepalive
+  cancel-in-progress: false
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ler tabelas do Fluxo no Supabase
+        env:
+          SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          set -u
+          if [ -z "${SUPABASE_URL:-}" ] || [ -z "${SUPABASE_KEY:-}" ]; then
+            echo "::error::Segredos VITE_SUPABASE_URL / VITE_SUPABASE_PUBLISHABLE_KEY ausentes."
+            exit 1
+          fi
+          base="${SUPABASE_URL%/}"
+          falhas=0
+          for tabela in flux_categories flux_accounts flux_transactions; do
+            codigo="000"
+            for tentativa in 1 2 3; do
+              codigo="$(curl -sS --max-time 30 -o /tmp/resposta.json -w '%{http_code}' \
+                -H "apikey: ${SUPABASE_KEY}" \
+                -H "Authorization: Bearer ${SUPABASE_KEY}" \
+                "${base}/rest/v1/${tabela}?select=id&limit=1" || echo 000)"
+              if [ "$codigo" = "200" ]; then
+                break
+              fi
+              sleep 10
+            done
+            echo "${tabela}: HTTP ${codigo}"
+            if [ "$codigo" != "200" ]; then
+              echo "Resposta: $(head -c 300 /tmp/resposta.json 2>/dev/null)"
+              falhas=$((falhas + 1))
+            fi
+          done
+          if [ "$falhas" -gt 0 ]; then
+            echo "::error::Keep-alive falhou em ${falhas} tabela(s) — o projeto pode estar pausado ou a chave mudou."
+            exit 1
+          fi
+          echo "Keep-alive OK: projeto respondeu às leituras."
