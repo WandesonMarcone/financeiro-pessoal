@@ -55,7 +55,19 @@ para o projeto Free não ser pausado por inatividade.
   registra o schema real; aplicá-la é quase um no-op, só fecha o acesso
   de `anon` (hoje com grants amplos) e troca as políticas da role
   `public` por owner para `authenticated`. `test:db` exige a tabela.
-  **Aplicar em produção continua decisão posterior do dono.**
+  Episódio na aplicação (11/12/2026): entre a verificação das 10:43 BRT
+  e a aplicação por volta das 10:58 BRT, a tabela foi recriada por
+  origem desconhecida no schema antigo (`raw_description` +
+  `installment_*`, políticas `aliases_*_own`), continuando vazia
+  (0 linhas); a aplicação da 120000 falhou sem alterar nada. Com
+  aprovação do dono, a tabela vazia foi substituída pelo schema
+  aprovado no painel, com trava de tabela vazia, e a migration
+  corretiva `20261211130000_flux_document_aliases_substituicao.sql`
+  registra essa substituição no repo: ela só dropa/recria se a tabela
+  estiver no schema antigo **e vazia**, aborta com exceção se houver
+  linhas ou schema híbrido, e é no-op se já estiver no schema
+  aprovado. O `test:db` exige essa trava e veda `DROP TABLE` de
+  tabelas `flux_*` fora dela.
 - Edge functions revisadas: autenticação e propriedade do documento já
   estavam corretas; a fase 2 adicionou limites de tamanho/tipo
   (texto, imagens de página, arquivo de 20 MB; nota só JPEG/PNG/WebP) e
@@ -66,9 +78,10 @@ para o projeto Free não ser pausado por inatividade.
 
 ## Pendências honestas
 
-1. Aplicar a migration dos apelidos em produção (quase no-op: fecha
-   `anon` e registra o schema real) e fazer deploy das edge functions
-   alteradas (decisões do dono).
+1. Deploy das edge functions alteradas na fase 2 (decisão do dono já
+   dada no pacote; a parte dos apelidos foi resolvida com a
+   substituição aprovada da tabela vazia e a migration corretiva
+   `20261211130000`).
 2. Importação de extrato OFX/CSV.
 3. Integração Gmail/Outlook para buscar documentos.
 4. Atualização do `pdfjs-dist` para a linha 6.x, com teste de documento real.
