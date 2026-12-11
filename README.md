@@ -52,10 +52,17 @@ npm run test:db # checagem local das migrations flux_* (RLS/políticas), sem red
 - Integração com Gmail/Outlook para buscar documentos: ainda não existe.
 - `pdfjs-dist` está na linha 4.x; a atualização para a 6.x é uma PR
   separada, com teste de documento real.
-- A migration `20261211120000_flux_document_aliases.sql` cria a tabela de
-  apelidos de documentos de forma idempotente, mas **ainda precisa ser
-  aplicada em produção** (decisão do dono; a checagem `test:db` exige a
-  tabela nas migrations).
+- A tabela de apelidos `flux_document_aliases` **já existia em produção**
+  (verificado somente leitura em 11/12/2026, vazia e com RLS), mas com
+  schema diferente do que o app assumia (`alias`/`alias_normalized`/
+  `canonical_name`, sem `raw_description`): salvar apelido estava
+  quebrado em produção. A fase 2 alinhou o app ao schema real
+  (mapeamento em `src/aliases.ts`), então o apelido volta a funcionar
+  com o merge, sem precisar de migration. A migration
+  `20261211120000_flux_document_aliases.sql` registra esse schema de
+  forma idempotente; aplicá-la em produção é quase um no-op — só fecha
+  o acesso de `anon` e troca as políticas para `authenticated`
+  (decisão do dono; a checagem `test:db` exige a tabela nas migrations).
 - Edge functions: a fase 2 limitou tamanhos/tipos aceitos e parou de expor
   detalhe interno de erro nas respostas — **vale após o deploy das funções**.
   Registrado sem correção: não há limite de análises por usuário (custo de
