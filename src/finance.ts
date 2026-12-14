@@ -15,6 +15,13 @@ export type MonthlyTransaction = {
    * Ausente (banco anterior à migration de status) conta como paid.
    */
   status?: 'paid' | 'pending' | 'ignored' | string | null;
+  /**
+   * Pagamento de fatura de cartão: a compra já foi a despesa (mês da
+   * compra/parcela), então o pagamento fica fora dos totais do mês
+   * para não contar duas vezes. No saldo da conta ele entra (é a
+   * saída que quita a fatura) — ver accountBalance.
+   */
+  isInvoicePayment?: boolean | null;
 };
 
 export type MonthlyTotals = {
@@ -95,6 +102,8 @@ export function totalsForMonth(rows: MonthlyTransaction[], monthKey: string): Mo
   for (const row of rows) {
     if (monthKeyFromDateKey(row.date) !== monthKey) continue;
     if (row.status === 'ignored') continue;
+    // Pagamento de fatura não é despesa de novo (anti-dupla-contagem).
+    if (row.isInvoicePayment) continue;
     if (row.status === 'pending') {
       pendingCount += 1;
       if (row.kind === 'income') pendingIncomeCents += row.amountCents;
@@ -162,8 +171,9 @@ export type AccountBalance = {
 /**
  * Saldo de uma conta. Só entram lançamentos da conta; ignorados ficam
  * fora de tudo e pendentes nunca entram no saldo atual nem no fechamento.
- * Compra de cartão sem conta vinculada não mexe em saldo de conta —
- * ela só sai da conta quando a fatura for paga (fluxo futuro).
+ * Compra de cartão (sem conta) não mexe em saldo de conta; quem sai
+ * da conta é o pagamento da fatura (isInvoicePayment, despesa com
+ * conta), que entra aqui normalmente e fica fora dos totais do mês.
  */
 export function accountBalance(
   openingBalanceCents: number,
