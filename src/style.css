@@ -11,3 +11,10 @@
 .import-duplicate{opacity:.62}
 .import-original{display:block;font-size:12px;color:#7a7568;margin-top:2px}
 .month-nav{display:flex;align-items:center;gap:12px;margin-bottom:18px}.month-nav strong{font:600 18px 'Space Grotesk';text-transform:capitalize;min-width:170px;text-align:center}.month-nav .secondary{padding:8px 14px}.balance-panel{min-height:0;margin-top:16px}
+
+/* Cartão: fatura e parceladas */
+.card-invoice{border-top:1px solid var(--line);padding-bottom:18px;margin-bottom:6px}
+.card-invoice .month-nav{margin:14px 0 6px}
+.card-invoice .month-nav strong{font-size:16px;min-width:200px}
+.checkbox-label{display:flex !important;align-items:center;gap:9px}
+.checkbox-label input{width:17px;height:17px;accent-color:var(--green)}
