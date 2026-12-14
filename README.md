@@ -22,6 +22,30 @@ dados: as tabelas `flux_*` têm Row Level Security por usuário.
   Compra no cartão não mexe no saldo da conta até a fatura ser paga.
 - Lançamentos manuais com conta e categoria escolhíveis, editáveis e
   excluíveis (valores sempre em centavos no banco).
+- **Cartão, fatura e compras parceladas**: no lançamento, despesa pode
+  ser paga com conta ou cartão. A **compra é a despesa** (conta nos
+  totais do mês da compra/parcela, com categoria) e não mexe no saldo
+  da conta; o **pagamento da fatura** é a saída da conta que quita a
+  fatura e fica **fora dos totais de despesa** — nunca conta duas
+  vezes. Compra parcelada em 2–24x informando o valor total ou o da
+  parcela (resto na primeira, soma exata em centavos), descrição
+  "nome (i/N)", cada parcela na fatura do ciclo dela; excluir uma
+  parcela pergunta se exclui só ela ou as restantes do grupo, e
+  editar uma não reescreve as outras. Bloco **Faturas** na visão geral
+  (só quando há cartão): limite/usado/disponível, navegação entre
+  ciclos, fatura aberta (parcial), fechada aguardando pagamento,
+  parcialmente paga e paga, itens com parcela i/N, pagar escolhendo
+  conta/data/valor (parcial permitido, com saldo restante) e desfazer
+  pagamento. Compra após o fechamento cai na fatura seguinte;
+  vencimento derivado do dia de vencimento (mês seguinte quando
+  vencimento ≤ fechamento; mês curto cai no último dia). Fatura
+  fechada não paga aparece nos **Vencimentos** e no contador, como as
+  recorrências; sem conta vinculada ao cartão, ela é compromisso
+  separado e não entra na projeção de nenhuma conta até o pagamento
+  ser registrado. Depende da migration `20261214170000`
+  (credit_card_id, installment_*, invoice_cycle, is_invoice_payment);
+  sem ela aplicada, compra no cartão e pagamento de fatura ficam
+  desativados com aviso — nunca viram despesa de conta disfarçada.
 - Contas, cartões e recorrências (mensais/anuais) que **geram
   lançamentos a vencer**: ao abrir o app (e pelo botão “Gerar agora” em
   Configurações), cada vencimento até hoje vira um lançamento pendente,
@@ -37,7 +61,9 @@ dados: as tabelas `flux_*` têm Row Level Security por usuário.
   O leitor de PDF só é baixado quando um documento é aberto para análise.
 - Backup e restauração (Configurações): exportar backup completo em JSON
   (contas, categorias, cartões, recorrentes, lançamentos, apelidos e
-  metadados de documentos — **os arquivos dos documentos não entram**),
+  metadados de documentos — **os arquivos dos documentos não entram**;
+  parcelas, pagamentos de fatura e fechamento/vencimento viajam e
+  restaurar de novo não duplica),
   exportar lançamentos em CSV para planilha e importar um backup do Fluxo
   mesclando sem apagar e sem duplicar o que já existe, com resumo antes de
   confirmar. O arquivo de backup contém dados financeiros: guarde em local

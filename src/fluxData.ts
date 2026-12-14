@@ -12,12 +12,13 @@ import {
 export type { FluxAlias } from './aliases';
 import type { ImportSource, PlannedImportRow } from './importacao';
 import { planGeneration, todayInSaoPaulo } from './recorrencias';
+import { invoiceCycleForDate, validDay } from './cartao';
 
 // pdfjs-dist NÃO é importado aqui de propósito: ele (e o worker de ~1,4 MB)
 // só é baixado quando um PDF é realmente preparado para análise, via
 // import dinâmico em preparePdfForAnalysis.
 
-export type FluxTransaction = { id?: string; user_id: string; account_id?: string | null; category_id?: string | null; kind: 'income' | 'expense' | 'transfer'; description: string; amount_cents: number; occurred_on: string; source?: 'manual' | 'ofx' | 'csv' | 'email' | 'document' | 'recurring'; external_key?: string | null; notes?: string | null; status?: 'paid' | 'pending' | 'ignored' | string | null };
+export type FluxTransaction = { id?: string; user_id: string; account_id?: string | null; category_id?: string | null; kind: 'income' | 'expense' | 'transfer'; description: string; amount_cents: number; occurred_on: string; source?: 'manual' | 'ofx' | 'csv' | 'email' | 'document' | 'recurring'; external_key?: string | null; notes?: string | null; status?: 'paid' | 'pending' | 'ignored' | string | null; credit_card_id?: string | null; installment_group_id?: string | null; installment_number?: number | null; installment_count?: number | null; invoice_cycle?: string | null; is_invoice_payment?: boolean | null };
 export type FluxAccount = { id?: string; user_id: string; name: string; institution?: string | null; pix_key?: string | null; account_type?: 'checking' | 'savings' | 'wallet' | 'cash' | 'other'; opening_balance_cents?: number; active?: boolean };
 export type FluxCategory = { id?: string; user_id: string; name: string; kind: 'income' | 'expense'; parent_id?: string | null; slug?: string | null; color?: string | null; is_system?: boolean; sort_order?: number };
 export type FluxCreditCard = { id?: string; user_id: string; name: string; institution?: string | null; last_four?: string | null; limit_cents?: number; closing_day?: number | null; due_day?: number | null; active?: boolean };
@@ -45,7 +46,7 @@ export async function saveTransaction(transaction: FluxTransaction) {
 export async function updateTransaction(
   transactionId: string,
   userId: string,
-  patch: Partial<Pick<FluxTransaction, 'account_id' | 'category_id' | 'kind' | 'description' | 'amount_cents' | 'occurred_on'>>,
+  patch: Partial<Pick<FluxTransaction, 'account_id' | 'category_id' | 'kind' | 'description' | 'amount_cents' | 'occurred_on' | 'credit_card_id' | 'invoice_cycle'>>,
 ) {
   if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
   const { data, error } = await fluxSupabase
@@ -164,6 +165,14 @@ export async function importDocumentTransactions(document: FluxDocument, categor
     return categories.find(item => item.id === document.subcategory_id || item.id === document.category_id || item.name.toLowerCase() === normalized || normalized.includes(item.name.toLowerCase()))?.id ?? document.subcategory_id ?? document.category_id ?? null;
   };
   const items: Array<Record<string, unknown>> = Array.isArray(data.transactions) ? data.transactions as Array<Record<string, unknown>> : [];
+  // Fatura de cartão: a compra vincula ao cartão (conta nula, para não
+  // mexer no saldo) e cai no ciclo do fechamento. Sem a migration do
+  // cartão, o insert abaixo retira esses campos e importa como antes.
+  let cardClosingDay: number | null = null;
+  if (document.credit_card_id) {
+    const { data: card } = await fluxSupabase.from('flux_credit_cards').select('closing_day').eq('id', document.credit_card_id).eq('user_id', document.user_id).maybeSingle();
+    cardClosingDay = validDay((card as { closing_day?: number | null } | null)?.closing_day);
+  }
   const rows: FluxTransaction[] = [];
   if (items.length) for (const item of items) {
     const amount = Number(item.amount_cents);
@@ -174,7 +183,10 @@ export async function importDocumentTransactions(document: FluxDocument, categor
     const description = alias?.alias || String(item.description ?? item.complement ?? raw);
     const sourceKey = `${document.id}|${date}|${raw.trim().toLowerCase()}|${Math.round(amount)}`;
     const normalizedKind = String(item.kind ?? '').toLowerCase();
-    rows.push({ user_id: document.user_id, account_id: document.account_id ?? null, category_id: categoryByName(item.suggested_category), kind: normalizedKind.includes('transfer') || normalizedKind.includes('transferência') ? 'transfer' : normalizedKind.includes('income') || normalizedKind.includes('entrada') || normalizedKind.includes('receita') ? 'income' : 'expense', description, amount_cents: Math.round(amount), occurred_on: date, source: 'document', external_key: sourceKey, notes: document.credit_card_id ? `Cartão: ${document.credit_card_id}` : `Documento: ${document.file_name}` });
+    const installment = item.installment && typeof item.installment === 'object' ? item.installment as Record<string, unknown> : null;
+    const installmentNumber = Number(installment?.current ?? item.installment_current);
+    const installmentCount = Number(installment?.total ?? item.installment_total);
+    rows.push({ user_id: document.user_id, account_id: document.credit_card_id ? null : document.account_id ?? null, category_id: categoryByName(item.suggested_category), kind: normalizedKind.includes('transfer') || normalizedKind.includes('transferência') ? 'transfer' : normalizedKind.includes('income') || normalizedKind.includes('entrada') || normalizedKind.includes('receita') ? 'income' : 'expense', description, amount_cents: Math.round(amount), occurred_on: date, source: 'document', external_key: sourceKey, notes: `Documento: ${document.file_name}`, ...(document.credit_card_id ? { credit_card_id: document.credit_card_id, invoice_cycle: cardClosingDay ? invoiceCycleForDate(date, cardClosingDay) : null, installment_number: Number.isInteger(installmentNumber) && installmentNumber >= 1 && installmentNumber <= 24 ? installmentNumber : null, installment_count: Number.isInteger(installmentCount) && installmentCount >= 2 && installmentCount <= 24 ? installmentCount : null } : {}) });
   } else if (kind === 'utility_bill' || kind === 'payslip' || kind === 'receipt') {
     const amount = kind === 'payslip' ? Number(data.net_cents ?? data.amount_cents) : Number(data.amount_cents ?? document.amount_cents);
     if (Number.isFinite(amount) && amount > 0) {
@@ -188,7 +200,16 @@ export async function importDocumentTransactions(document: FluxDocument, categor
   if (existingError) throw existingError;
   const seen = new Set((existing ?? []).map(row => row.external_key));
   const pending = rows.filter(row => !seen.has(row.external_key));
-  if (pending.length) { const { error } = await fluxSupabase.from('flux_transactions').insert(pending); if (error) throw error; }
+  if (pending.length) {
+    const { error } = await fluxSupabase.from('flux_transactions').insert(pending);
+    if (error && isSchemaMissingError(error) && pending.some(row => row.credit_card_id)) {
+      // Migration do cartão ainda não aplicada: importa sem o vínculo
+      // (como era antes) em vez de falhar a importação inteira.
+      const stripped = pending.map(({ credit_card_id: _c, invoice_cycle: _i, installment_number: _n, installment_count: _t, ...rest }) => rest);
+      const { error: retryError } = await fluxSupabase.from('flux_transactions').insert(stripped);
+      if (retryError) throw retryError;
+    } else if (error) throw error;
+  }
   const { error: docError } = await fluxSupabase.from('flux_documents').update({ status: 'linked' }).eq('id', document.id).eq('user_id', document.user_id);
   if (docError) throw docError;
   return { inserted: pending.length, skipped: rows.length - pending.length };
@@ -322,6 +343,7 @@ export async function restoreBackup(userId: string, backup: FluxoBackup): Promis
   const plan = planRestore(backup, await fetchBackupData(userId));
   const accountIdMap = new Map(plan.accountIdMap);
   const categoryIdMap = new Map(plan.categoryIdMap);
+  const creditCardIdMap = new Map(plan.creditCardIdMap);
   let insertedSoFar = 0;
   const remap = (map: Map<string, string>, id: string | null | undefined) =>
     (id ? map.get(id) ?? null : null);
@@ -356,13 +378,14 @@ export async function restoreBackup(userId: string, backup: FluxoBackup): Promis
       }
     }
     for (const row of plan.creditCardsToInsert) {
-      const { error } = await client.from('flux_credit_cards').insert({
+      const { data, error } = await client.from('flux_credit_cards').insert({
         user_id: userId, name: row.name, institution: row.institution ?? null,
         last_four: row.last_four ?? null, limit_cents: row.limit_cents ?? 0,
         closing_day: row.closing_day ?? null, due_day: row.due_day ?? null,
         active: row.active ?? true,
-      });
+      }).select().single();
       if (error) throw error;
+      if (row.id) creditCardIdMap.set(row.id, (data as FluxCreditCard).id!);
       insertedSoFar += 1;
     }
     for (const row of plan.recurringToInsert) {
@@ -385,6 +408,16 @@ export async function restoreBackup(userId: string, backup: FluxoBackup): Promis
       if (error) throw error;
       insertedSoFar += 1;
     }
+    // Campos de cartão só viajam se o backup os tem; sem a migration
+    // do cartão no banco, entram sem o vínculo (contados no resumo)
+    // em vez de derrubar a restauração inteira.
+    const hasCardFields = (row: (typeof plan.transactionsToInsert)[number]) =>
+      Boolean(row.credit_card_id || row.installment_group_id || row.invoice_cycle || row.is_invoice_payment);
+    const cardSchemaReady = !plan.transactionsToInsert.some(hasCardFields)
+      || await checkCardSchema(userId);
+    if (!cardSchemaReady) {
+      plan.summary.cardFieldsDropped = plan.transactionsToInsert.filter(hasCardFields).length;
+    }
     const transactionRows = plan.transactionsToInsert.map((row) => ({
       user_id: userId,
       account_id: remap(accountIdMap, row.account_id),
@@ -395,6 +428,14 @@ export async function restoreBackup(userId: string, backup: FluxoBackup): Promis
       // 'paid' é o default do banco; só pending/ignored viajam, para
       // backup antigo continuar restaurável antes da migration.
       ...(row.status === 'pending' || row.status === 'ignored' ? { status: row.status } : {}),
+      ...(cardSchemaReady && hasCardFields(row) ? {
+        credit_card_id: remap(creditCardIdMap, row.credit_card_id),
+        installment_group_id: row.installment_group_id ?? null,
+        installment_number: row.installment_number ?? null,
+        installment_count: row.installment_count ?? null,
+        invoice_cycle: row.invoice_cycle ?? null,
+        is_invoice_payment: Boolean(row.is_invoice_payment),
+      } : {}),
     }));
     for (let start = 0; start < transactionRows.length; start += 100) {
       const chunk = transactionRows.slice(start, start + 100);
@@ -489,7 +530,7 @@ const isSchemaMissingError = (error: unknown) => {
   // 42703 undefined_column, PGRST204 coluna fora do cache do PostgREST,
   // 23514 check_violation (source 'recurring' ainda não aceito).
   return code === '42703' || code === 'PGRST204' || code === '23514'
-    || /status.*does not exist|column.*status/i.test(message);
+    || /does not exist|column.*(status|credit_card_id|invoice_cycle|installment|is_invoice_payment)/i.test(message);
 };
 
 export async function generateRecurringTransactions(
@@ -579,4 +620,108 @@ export async function ignoreTransaction(transactionId: string, userId: string) {
     .eq('id', transactionId)
     .eq('user_id', userId);
   if (error) throw error;
+}
+
+// ---------------------------------------------------------------------------
+// Cartão: fatura e compras parceladas (ciclo/parcelas puros em
+// src/cartao.ts). Depende da migration 20261214170000
+// (credit_card_id, installment_*, invoice_cycle, is_invoice_payment).
+// Sem ela, checkCardSchema avisa e a tela desativa compra no cartão e
+// pagamento de fatura — nunca grava como despesa de conta disfarçada,
+// porque isso contaria a compra no lugar errado e quebraria o saldo.
+// ---------------------------------------------------------------------------
+
+/** Sonda barata: as colunas do cartão já existem neste banco? */
+export async function checkCardSchema(userId: string): Promise<boolean> {
+  if (!fluxSupabase) return false;
+  const probe = await fluxSupabase
+    .from('flux_transactions')
+    .select('credit_card_id')
+    .eq('user_id', userId)
+    .limit(1);
+  if (!probe.error) return true;
+  if (isSchemaMissingError(probe.error)) return false;
+  throw probe.error;
+}
+
+/**
+ * Grava as parcelas de uma compra em lote. external_key estável por
+ * grupo+parcela: repetir a gravação do mesmo grupo não duplica
+ * (unique user_id+source+external_key); parcelas que já existem são
+ * contadas como ignoradas.
+ */
+export async function saveInstallmentPurchase(rows: FluxTransaction[]) {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const client = fluxSupabase;
+  const { data, error } = await client.from('flux_transactions').insert(rows).select();
+  if (!error) return { inserted: (data ?? []).length, skipped: 0, rows: (data ?? []) as FluxTransaction[] };
+  if (isSchemaMissingError(error)) {
+    throw new Error('Falta aplicar a migration do cartão (20261214170000) no Supabase. Nada foi gravado.');
+  }
+  // Lote falhou (ex.: parcela já existia): linha a linha.
+  let inserted = 0;
+  let skipped = 0;
+  const saved: FluxTransaction[] = [];
+  for (const row of rows) {
+    const { data: one, error: rowError } = await client.from('flux_transactions').insert(row).select().single();
+    if (!rowError) { inserted += 1; saved.push(one as FluxTransaction); }
+    else if ((rowError as { code?: string }).code === '23505') skipped += 1;
+    else throw rowError;
+  }
+  return { inserted, skipped, rows: saved };
+}
+
+/** Exclui esta parcela e as seguintes do mesmo grupo. */
+export async function deleteInstallmentsFrom(groupId: string, fromNumber: number, userId: string) {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const { error } = await fluxSupabase
+    .from('flux_transactions')
+    .delete()
+    .eq('user_id', userId)
+    .eq('installment_group_id', groupId)
+    .gte('installment_number', fromNumber);
+  if (error) throw error;
+}
+
+/**
+ * Registra o pagamento (total ou parcial) de uma fatura: saída da
+ * conta escolhida, marcada is_invoice_payment para ficar fora dos
+ * totais de despesa do mês (a compra já foi a despesa) e dentro do
+ * saldo da conta. Desfazer = excluir este lançamento (a fatura volta
+ * a aguardar pagamento, sem apagar compra nenhuma).
+ */
+export async function payInvoice(input: {
+  userId: string;
+  accountId: string;
+  creditCardId: string;
+  cardName: string;
+  cycle: string;
+  amountCents: number;
+  date: string;
+}) {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const row: FluxTransaction = {
+    user_id: input.userId,
+    account_id: input.accountId,
+    category_id: null,
+    credit_card_id: input.creditCardId,
+    kind: 'expense',
+    description: `Pagamento fatura ${input.cardName} ${input.cycle}`,
+    amount_cents: input.amountCents,
+    occurred_on: input.date,
+    source: 'manual',
+    external_key: `invoice-payment:${crypto.randomUUID()}`,
+    invoice_cycle: input.cycle,
+    is_invoice_payment: true,
+    status: 'paid',
+    notes: 'Pagamento de fatura de cartão (fora dos totais de despesa: a compra já contou).',
+  };
+  const { data, error } = await fluxSupabase.from('flux_transactions').insert(row).select().single();
+  if (error) {
+    if (isSchemaMissingError(error)) {
+      throw new Error('Falta aplicar a migration do cartão (20261214170000) no Supabase. Nada foi gravado.');
+    }
+    throw error;
+  }
+  return data as FluxTransaction;
 }

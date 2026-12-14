@@ -116,6 +116,36 @@ if (!statusMigration) {
   }
 }
 
+
+// Cartão/fatura/parcelas (20261214170000): vínculo do lançamento com o
+// cartão, grupo de parcelas, ciclo da fatura e pagamento de fatura.
+// Sem isso o app desativa compra no cartão com aviso — nunca grava
+// como despesa de conta.
+const cartaoMigration = files.find((name) => name.includes('flux_cartao_fatura_parcelas'));
+if (!cartaoMigration) {
+  failures.push('flux_transactions: migration de cartão/fatura/parcelas não encontrada');
+} else {
+  const texto = readFileSync(join(dir, cartaoMigration), 'utf8').toLowerCase();
+  const trechos = [
+    'add column if not exists credit_card_id uuid references public.flux_credit_cards(id) on delete set null',
+    'add column if not exists installment_group_id uuid',
+    'add column if not exists installment_number smallint',
+    'add column if not exists installment_count smallint',
+    'add column if not exists invoice_cycle text',
+    'add column if not exists is_invoice_payment boolean not null default false',
+    'flux_transactions_user_card_cycle_idx',
+    'flux_transactions_installment_group_idx',
+  ];
+  for (const trecho of trechos) {
+    if (!texto.includes(trecho)) {
+      failures.push(`flux_transactions: migration de cartão sem "${trecho}"`);
+    }
+  }
+  if (/drop table|delete from|truncate/.test(texto)) {
+    failures.push('flux_transactions: migration de cartão não pode apagar dados');
+  }
+}
+
 if (!sql.includes('auth.uid()')) {
   failures.push('nenhuma política usa auth.uid()');
 }

@@ -1,6 +1,6 @@
 # Progresso
 
-Atualizado em 11/12/2026.
+Atualizado em 14/12/2026.
 
 ## Estado atual (Fluxo)
 
@@ -147,9 +147,10 @@ para o projeto Free não ser pausado por inatividade.
 
 ## Pendências honestas
 
-1. Aplicar a migration `20261211140000` (status/recorrências) no
-   Supabase para ligar a geração de ocorrências — decisão e passo do
-   dono, como nas migrations anteriores.
+1. Aplicar a migration `20261214170000` (cartão/fatura/parcelas) no
+   Supabase para ligar compra no cartão e pagamento de fatura —
+   decisão e passo do dono, como nas migrations anteriores. (A de
+   status/recorrências, `20261211140000`, foi aplicada em 11/12/2026.)
 2. Integração Gmail/Outlook para buscar documentos.
 3. Atualização do `pdfjs-dist` para a linha 6.x, com teste de documento real.
 4. O keep-alive reduz o risco de pausa do plano Free, sem garantia oficial;
@@ -177,3 +178,43 @@ para o projeto Free não ser pausado por inatividade.
   `tests/finance.test.mjs`: virada dez→jan, fevereiro bissexto,
   pendente/ignorado fora do saldo, projeção, fechamento e saldo
   inicial negativo.
+
+## Fatura de cartão e compras parceladas (dezembro de 2026)
+
+- Modelo real encontrado: `flux_credit_cards` já tinha
+  `limit_cents`/`closing_day`/`due_day` editáveis, mas
+  `flux_transactions` não tinha vínculo com cartão — compra importada
+  de fatura nascia sem conta e sem cartão. Migration idempotente
+  `20261214170000_flux_cartao_fatura_parcelas.sql` (na PR, **sem
+  aplicar**): `credit_card_id`, `installment_group_id/number/count`,
+  `invoice_cycle` (YYYY-MM do fechamento, gravado na criação) e
+  `is_invoice_payment`, com índices; fechamento/vencimento/limite só
+  se faltarem em produção. Sem a migration, o app sonda a coluna e
+  desativa compra no cartão/fatura com aviso honesto — nunca grava
+  como despesa de conta.
+- Regra anti-dupla-contagem: a compra é a despesa (totais do mês da
+  compra/parcela, conta nula); o pagamento da fatura é saída da conta
+  (`is_invoice_payment`), dentro do saldo e fora dos totais do mês
+  (`totalsForMonth` ignora pagamento de fatura).
+- Parcelado 2–24x por valor total ou da parcela, resto na primeira
+  (3x de R$ 100,00 = 33,34+33,33+33,33), datas mensais prendendo dia
+  31 no mês curto e cruzando dez→jan, `external_key`
+  `installment:<grupo>:<n>` (gerar de novo não duplica). Excluir
+  parcela pergunta só ela ou as restantes; editar uma não reescreve
+  as outras.
+- Fatura por cartão/ciclo na visão geral (bloco só com cartão):
+  aberta/fechada/parcial/paga, navegação entre ciclos, limite usado
+  (inclui parcelas futuras), pagar com conta/data/valor (parcial com
+  restante), desfazer pagamento excluindo o registro. Fatura fechada
+  não paga entra nos Vencimentos e no contador; sem conta vinculada,
+  é compromisso separado fora da projeção das contas.
+- Compra importada de documento de fatura passa a vincular ao cartão
+  (conta nula, ciclo calculado, parcela i/N quando extraída), com
+  queda para o comportamento antigo sem a migration.
+- Backup exporta/restaura os campos novos com remapeamento do cartão
+  e dedupe por `external_key`; backup antigo continua restaurável;
+  sem a migration no banco, restaura sem o vínculo e avisa a contagem.
+- Lógica pura em `src/cartao.ts`, testada em `tests/cartao.test.mjs`
+  (9 testes: fechamento vs dia seguinte, vencimento em mês curto,
+  resto, dez→jan, estados da fatura, anti-dupla-contagem, parcial,
+  uso do limite, dues e backup). Suíte total: 57 testes.

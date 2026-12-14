@@ -31,6 +31,14 @@ export type BackupTransaction = {
   kind: 'income' | 'expense' | 'transfer'; description: string; amount_cents: number;
   occurred_on: string; source?: string | null; external_key?: string | null; notes?: string | null;
   status?: string | null;
+  // Cartão/fatura/parcelas (migration 20261214170000). Backup antigo
+  // não tem estes campos e continua restaurável.
+  credit_card_id?: string | null;
+  installment_group_id?: string | null;
+  installment_number?: number | null;
+  installment_count?: number | null;
+  invoice_cycle?: string | null;
+  is_invoice_payment?: boolean | null;
 };
 export type BackupAlias = {
   id?: string; raw_description: string; alias: string;
@@ -157,6 +165,17 @@ export function parseBackup(text: string): FluxoBackup {
       || !['income', 'expense', 'transfer'].includes(row.kind)) {
       throw new Error('Backup inválido: lançamento com dados incompletos.');
     }
+    if (row.invoice_cycle != null && !/^\d{4}-\d{2}$/.test(row.invoice_cycle)) {
+      throw new Error('Backup inválido: ciclo de fatura inválido.');
+    }
+    if (row.installment_number != null
+      && (!Number.isInteger(row.installment_number) || row.installment_number < 1 || row.installment_number > 24)) {
+      throw new Error('Backup inválido: número de parcela inválido.');
+    }
+    if (row.installment_count != null
+      && (!Number.isInteger(row.installment_count) || row.installment_count < 2 || row.installment_count > 24)) {
+      throw new Error('Backup inválido: total de parcelas inválido.');
+    }
   }
   for (const alias of aliases) {
     if (!alias.raw_description?.trim() || !alias.alias?.trim()) {
@@ -185,6 +204,12 @@ export type RestoreSummary = {
   aliases: { inserted: number; skipped: number };
   /** Metadados de documentos não são recriados (sem o arquivo, não servem). */
   documentsNotRestored: number;
+  /**
+   * Lançamentos que entraram sem o vínculo de cartão/parcela porque a
+   * migration do cartão ainda não foi aplicada no banco (o dinheiro
+   * entra, o vínculo de fatura não). Preenchido por quem grava.
+   */
+  cardFieldsDropped?: number;
 };
 
 export type RestorePlan = {
@@ -197,6 +222,7 @@ export type RestorePlan = {
   /** backupId -> id já existente no banco (para remapear referências). */
   accountIdMap: Map<string, string>;
   categoryIdMap: Map<string, string>;
+  creditCardIdMap: Map<string, string>;
   summary: RestoreSummary;
 };
 
@@ -256,10 +282,13 @@ export function planRestore(backup: FluxoBackup, existing: BackupData): RestoreP
     }
   }
 
+  const creditCardIdMap = new Map<string, string>();
   const existingCards = new Map(existing.creditCards.map((row) => [cardKey(row), row]));
   const creditCardsToInsert: BackupCreditCard[] = [];
   for (const row of data.creditCards) {
-    if (existingCards.has(cardKey(row))) {
+    const found = existingCards.get(cardKey(row));
+    if (found) {
+      if (row.id && found.id) creditCardIdMap.set(row.id, found.id);
       summary.creditCards.skipped += 1;
     } else {
       creditCardsToInsert.push(row);
@@ -294,19 +323,29 @@ export function planRestore(backup: FluxoBackup, existing: BackupData): RestoreP
     }
   }
 
-  const transactionKey = (row: BackupTransaction, accounts: BackupAccount[], categories: BackupCategory[]) =>
+  const cardName = (id: string | null | undefined, pool: BackupCreditCard[]) =>
+    norm(pool.find((row) => row.id === id)?.name);
+  // Parcelas e pagamentos de fatura têm external_key estável
+  // (installment:<grupo>:<n> / invoice-payment:<uuid>): restaurar de
+  // novo não duplica. Sem chave, o conteúdo inclui cartão, ciclo e
+  // pagamento-de-fatura para um pagamento não ser confundido com uma
+  // despesa igual.
+  const transactionKey = (row: BackupTransaction, accounts: BackupAccount[], categories: BackupCategory[], cards: BackupCreditCard[]) =>
     row.external_key
       ? `ext|${row.external_key}`
       : ['content', row.occurred_on, row.kind, row.amount_cents, norm(row.description),
-         accountName(row.account_id, accounts), categoryName(row.category_id, categories)].join('|');
+         accountName(row.account_id, accounts), categoryName(row.category_id, categories),
+         cardName(row.credit_card_id, cards), row.invoice_cycle ?? '',
+         row.is_invoice_payment ? 'fatura' : '',
+         row.installment_number ?? '', row.installment_count ?? ''].join('|');
   const transactionCounts = new Map<string, number>();
   for (const row of existing.transactions) {
-    const key = transactionKey(row, existing.accounts, existing.categories);
+    const key = transactionKey(row, existing.accounts, existing.categories, existing.creditCards);
     transactionCounts.set(key, (transactionCounts.get(key) ?? 0) + 1);
   }
   const transactionsToInsert: BackupTransaction[] = [];
   for (const row of data.transactions) {
-    const key = transactionKey(row, data.accounts, data.categories);
+    const key = transactionKey(row, data.accounts, data.categories, data.creditCards);
     const available = transactionCounts.get(key) ?? 0;
     if (available > 0) {
       transactionCounts.set(key, available - 1);
@@ -335,7 +374,7 @@ export function planRestore(backup: FluxoBackup, existing: BackupData): RestoreP
   return {
     accountsToInsert, categoriesToInsert, creditCardsToInsert,
     recurringToInsert, transactionsToInsert, aliasesToInsert,
-    accountIdMap, categoryIdMap, summary,
+    accountIdMap, categoryIdMap, creditCardIdMap, summary,
   };
 }
 
@@ -370,7 +409,7 @@ export function transactionsToCsv(
       csvCell(row.description),
       csvCell(categoryLabel(row.category_id)),
       csvCell(accountLabel(row.account_id)),
-      kindLabel[row.kind],
+      row.is_invoice_payment ? 'Pagamento de fatura' : kindLabel[row.kind],
       reais(signed),
       csvCell(row.notes ?? ''),
     ].join(';'));
