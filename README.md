@@ -46,6 +46,26 @@ dados: as tabelas `flux_*` têm Row Level Security por usuário.
   (credit_card_id, installment_*, invoice_cycle, is_invoice_payment);
   sem ela aplicada, compra no cartão e pagamento de fatura ficam
   desativados com aviso — nunca viram despesa de conta disfarçada.
+- **Transferência entre contas**: no lançamento, tipo
+  "Transferência entre contas" com conta de origem e destino
+  (diferentes), valor, data e descrição opcional. Grava as duas
+  pernas ligadas por grupo (saída na origem, entrada no destino),
+  que aparecem na lista como uma linha só "origem → destino".
+  Transferência **não é receita nem despesa**: fica fora dos totais
+  do mês e dos relatórios, e move o saldo das duas contas. Editar e
+  excluir mexem nas duas pernas juntas. Depende da migration
+  `20261214220000` (transfer_group_id, transfer_leg,
+  transfer_counterpart_account_id); sem ela aplicada, a
+  transferência fica desativada com aviso — nunca vira
+  despesa/receita disfarçada.
+- **Relatórios por categoria** na visão geral, seguindo o mês
+  navegado: despesas e receitas por categoria com valor, % do total
+  realizado e barra proporcional, "Sem categoria" como linha
+  própria, comparação com o mês anterior (subiu/caiu em R$ e %; sem
+  base no mês anterior, não inventa percentual) e pendente separado
+  do realizado. Transferência, pagamento de fatura e ocorrência
+  descartada ficam fora. Tocar numa categoria filtra a lista de
+  lançamentos do mês. Só leitura: funciona sem migration nova.
 - Contas, cartões e recorrências (mensais/anuais) que **geram
   lançamentos a vencer**: ao abrir o app (e pelo botão “Gerar agora” em
   Configurações), cada vencimento até hoje vira um lançamento pendente,
@@ -62,8 +82,8 @@ dados: as tabelas `flux_*` têm Row Level Security por usuário.
 - Backup e restauração (Configurações): exportar backup completo em JSON
   (contas, categorias, cartões, recorrentes, lançamentos, apelidos e
   metadados de documentos — **os arquivos dos documentos não entram**;
-  parcelas, pagamentos de fatura e fechamento/vencimento viajam e
-  restaurar de novo não duplica),
+  parcelas, pagamentos de fatura, pernas de transferência e
+  fechamento/vencimento viajam e restaurar de novo não duplica),
   exportar lançamentos em CSV para planilha e importar um backup do Fluxo
   mesclando sem apagar e sem duplicar o que já existe, com resumo antes de
   confirmar. O arquivo de backup contém dados financeiros: guarde em local
