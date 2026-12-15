@@ -39,6 +39,13 @@ export type BackupTransaction = {
   installment_count?: number | null;
   invoice_cycle?: string | null;
   is_invoice_payment?: boolean | null;
+  // Transferência entre contas (migration 20261214220000): as duas
+  // pernas viajam com o grupo; restaurar de novo não duplica
+  // (external_key transfer:<grupo>:out|in). Backup antigo não tem
+  // estes campos e continua restaurável.
+  transfer_group_id?: string | null;
+  transfer_leg?: string | null;
+  transfer_counterpart_account_id?: string | null;
 };
 export type BackupAlias = {
   id?: string; raw_description: string; alias: string;
@@ -176,6 +183,9 @@ export function parseBackup(text: string): FluxoBackup {
       && (!Number.isInteger(row.installment_count) || row.installment_count < 2 || row.installment_count > 24)) {
       throw new Error('Backup inválido: total de parcelas inválido.');
     }
+    if (row.transfer_leg != null && row.transfer_leg !== 'out' && row.transfer_leg !== 'in') {
+      throw new Error('Backup inválido: direção de transferência inválida.');
+    }
   }
   for (const alias of aliases) {
     if (!alias.raw_description?.trim() || !alias.alias?.trim()) {
@@ -210,6 +220,13 @@ export type RestoreSummary = {
    * entra, o vínculo de fatura não). Preenchido por quem grava.
    */
   cardFieldsDropped?: number;
+  /**
+   * Pernas de transferência que entraram sem grupo/direção porque a
+   * migration da transferência ainda não foi aplicada no banco (o
+   * lançamento entra, mas não move saldo até a migration existir e
+   * o backup ser restaurado de novo). Preenchido por quem grava.
+   */
+  transferFieldsDropped?: number;
 };
 
 export type RestorePlan = {
@@ -325,11 +342,12 @@ export function planRestore(backup: FluxoBackup, existing: BackupData): RestoreP
 
   const cardName = (id: string | null | undefined, pool: BackupCreditCard[]) =>
     norm(pool.find((row) => row.id === id)?.name);
-  // Parcelas e pagamentos de fatura têm external_key estável
-  // (installment:<grupo>:<n> / invoice-payment:<uuid>): restaurar de
-  // novo não duplica. Sem chave, o conteúdo inclui cartão, ciclo e
-  // pagamento-de-fatura para um pagamento não ser confundido com uma
-  // despesa igual.
+  // Parcelas, pagamentos de fatura e pernas de transferência têm
+  // external_key estável (installment:<grupo>:<n> /
+  // invoice-payment:<uuid> / transfer:<grupo>:out|in): restaurar de
+  // novo não duplica. Sem chave, o conteúdo inclui cartão, ciclo,
+  // pagamento-de-fatura e direção/contrapartida da transferência para
+  // uma perna não ser confundida com despesa/receita igual.
   const transactionKey = (row: BackupTransaction, accounts: BackupAccount[], categories: BackupCategory[], cards: BackupCreditCard[]) =>
     row.external_key
       ? `ext|${row.external_key}`
@@ -337,7 +355,9 @@ export function planRestore(backup: FluxoBackup, existing: BackupData): RestoreP
          accountName(row.account_id, accounts), categoryName(row.category_id, categories),
          cardName(row.credit_card_id, cards), row.invoice_cycle ?? '',
          row.is_invoice_payment ? 'fatura' : '',
-         row.installment_number ?? '', row.installment_count ?? ''].join('|');
+         row.installment_number ?? '', row.installment_count ?? '',
+         row.transfer_leg ?? '',
+         accountName(row.transfer_counterpart_account_id, accounts)].join('|');
   const transactionCounts = new Map<string, number>();
   for (const row of existing.transactions) {
     const key = transactionKey(row, existing.accounts, existing.categories, existing.creditCards);
@@ -403,7 +423,11 @@ export function transactionsToCsv(
   const sorted = [...transactions].sort((a, b) => a.occurred_on.localeCompare(b.occurred_on));
   for (const row of sorted) {
     const [year, month, day] = row.occurred_on.split('-');
-    const signed = row.kind === 'expense' ? -row.amount_cents : row.amount_cents;
+    // Transferência: a perna que sai é negativa, a que entra é
+    // positiva; sem direção (antiga/importada) vai sem sinal inventado.
+    const signed = row.kind === 'expense' || row.transfer_leg === 'out'
+      ? -row.amount_cents
+      : row.amount_cents;
     lines.push([
       `${day}/${month}/${year}`,
       csvCell(row.description),
