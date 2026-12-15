@@ -18,7 +18,7 @@ import { invoiceCycleForDate, validDay } from './cartao';
 // só é baixado quando um PDF é realmente preparado para análise, via
 // import dinâmico em preparePdfForAnalysis.
 
-export type FluxTransaction = { id?: string; user_id: string; account_id?: string | null; category_id?: string | null; kind: 'income' | 'expense' | 'transfer'; description: string; amount_cents: number; occurred_on: string; source?: 'manual' | 'ofx' | 'csv' | 'email' | 'document' | 'recurring'; external_key?: string | null; notes?: string | null; status?: 'paid' | 'pending' | 'ignored' | string | null; credit_card_id?: string | null; installment_group_id?: string | null; installment_number?: number | null; installment_count?: number | null; invoice_cycle?: string | null; is_invoice_payment?: boolean | null };
+export type FluxTransaction = { id?: string; user_id: string; account_id?: string | null; category_id?: string | null; kind: 'income' | 'expense' | 'transfer'; description: string; amount_cents: number; occurred_on: string; source?: 'manual' | 'ofx' | 'csv' | 'email' | 'document' | 'recurring'; external_key?: string | null; notes?: string | null; status?: 'paid' | 'pending' | 'ignored' | string | null; credit_card_id?: string | null; installment_group_id?: string | null; installment_number?: number | null; installment_count?: number | null; invoice_cycle?: string | null; is_invoice_payment?: boolean | null; transfer_group_id?: string | null; transfer_leg?: 'out' | 'in' | string | null; transfer_counterpart_account_id?: string | null };
 export type FluxAccount = { id?: string; user_id: string; name: string; institution?: string | null; pix_key?: string | null; account_type?: 'checking' | 'savings' | 'wallet' | 'cash' | 'other'; opening_balance_cents?: number; active?: boolean };
 export type FluxCategory = { id?: string; user_id: string; name: string; kind: 'income' | 'expense'; parent_id?: string | null; slug?: string | null; color?: string | null; is_system?: boolean; sort_order?: number };
 export type FluxCreditCard = { id?: string; user_id: string; name: string; institution?: string | null; last_four?: string | null; limit_cents?: number; closing_day?: number | null; due_day?: number | null; active?: boolean };
@@ -418,6 +418,16 @@ export async function restoreBackup(userId: string, backup: FluxoBackup): Promis
     if (!cardSchemaReady) {
       plan.summary.cardFieldsDropped = plan.transactionsToInsert.filter(hasCardFields).length;
     }
+    // Idem para as pernas de transferência: sem a migration, entram
+    // como kind 'transfer' sem grupo/direção (não movem saldo) e o
+    // resumo conta quantas ficaram assim.
+    const hasTransferFields = (row: (typeof plan.transactionsToInsert)[number]) =>
+      Boolean(row.transfer_group_id || row.transfer_leg || row.transfer_counterpart_account_id);
+    const transferSchemaReady = !plan.transactionsToInsert.some(hasTransferFields)
+      || await checkTransferSchema(userId);
+    if (!transferSchemaReady) {
+      plan.summary.transferFieldsDropped = plan.transactionsToInsert.filter(hasTransferFields).length;
+    }
     const transactionRows = plan.transactionsToInsert.map((row) => ({
       user_id: userId,
       account_id: remap(accountIdMap, row.account_id),
@@ -435,6 +445,11 @@ export async function restoreBackup(userId: string, backup: FluxoBackup): Promis
         installment_count: row.installment_count ?? null,
         invoice_cycle: row.invoice_cycle ?? null,
         is_invoice_payment: Boolean(row.is_invoice_payment),
+      } : {}),
+      ...(transferSchemaReady && hasTransferFields(row) ? {
+        transfer_group_id: row.transfer_group_id ?? null,
+        transfer_leg: row.transfer_leg ?? null,
+        transfer_counterpart_account_id: remap(accountIdMap, row.transfer_counterpart_account_id),
       } : {}),
     }));
     for (let start = 0; start < transactionRows.length; start += 100) {
@@ -530,7 +545,7 @@ const isSchemaMissingError = (error: unknown) => {
   // 42703 undefined_column, PGRST204 coluna fora do cache do PostgREST,
   // 23514 check_violation (source 'recurring' ainda não aceito).
   return code === '42703' || code === 'PGRST204' || code === '23514'
-    || /does not exist|column.*(status|credit_card_id|invoice_cycle|installment|is_invoice_payment)/i.test(message);
+    || /does not exist|column.*(status|credit_card_id|invoice_cycle|installment|is_invoice_payment|transfer_group_id|transfer_leg|transfer_counterpart)/i.test(message);
 };
 
 export async function generateRecurringTransactions(
@@ -724,4 +739,114 @@ export async function payInvoice(input: {
     throw error;
   }
   return data as FluxTransaction;
+}
+
+// ---------------------------------------------------------------------------
+// Transferência entre contas (plano puro em src/transferencia.ts).
+// Depende da migration 20261214220000 (transfer_group_id,
+// transfer_leg, transfer_counterpart_account_id). Sem ela,
+// checkTransferSchema avisa e a tela desativa a transferência —
+// nunca grava como despesa/receita disfarçada, porque isso inflaria
+// os totais do mês. As duas pernas nascem juntas, ligadas pelo grupo;
+// editar/excluir mexe no par, nunca deixa perna órfã.
+// ---------------------------------------------------------------------------
+
+/** Sonda barata: as colunas da transferência já existem neste banco? */
+export async function checkTransferSchema(userId: string): Promise<boolean> {
+  if (!fluxSupabase) return false;
+  const probe = await fluxSupabase
+    .from('flux_transactions')
+    .select('transfer_group_id')
+    .eq('user_id', userId)
+    .limit(1);
+  if (!probe.error) return true;
+  if (isSchemaMissingError(probe.error)) return false;
+  throw probe.error;
+}
+
+/**
+ * Grava as duas pernas em lote (insert único = atômico: ou entram as
+ * duas, ou nenhuma). external_key estável por grupo+perna: repetir a
+ * gravação do mesmo grupo não duplica. Se o lote falhar por chave já
+ * existente, tenta perna a perna contando ignoradas; se uma perna
+ * entrar e a outra falhar de verdade, desfaz a que entrou para não
+ * deixar perna órfã movendo saldo sozinha.
+ */
+export async function saveTransfer(rows: FluxTransaction[]) {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const client = fluxSupabase;
+  const { data, error } = await client.from('flux_transactions').insert(rows).select();
+  if (!error) return { inserted: (data ?? []).length, skipped: 0, rows: (data ?? []) as FluxTransaction[] };
+  if (isSchemaMissingError(error)) {
+    throw new Error('Falta aplicar a migration da transferência (20261214220000) no Supabase. Nada foi gravado.');
+  }
+  let inserted = 0;
+  let skipped = 0;
+  const saved: FluxTransaction[] = [];
+  for (const row of rows) {
+    const { data: one, error: rowError } = await client.from('flux_transactions').insert(row).select().single();
+    if (!rowError) { inserted += 1; saved.push(one as FluxTransaction); }
+    else if ((rowError as { code?: string }).code === '23505') skipped += 1;
+    else {
+      // Desfaz o que entrou nesta tentativa: perna órfã não pode ficar.
+      for (const orphan of saved) {
+        if (orphan.id) await client.from('flux_transactions').delete().eq('id', orphan.id).eq('user_id', orphan.user_id);
+      }
+      throw rowError;
+    }
+  }
+  return { inserted, skipped, rows: saved };
+}
+
+/**
+ * Edita o par inteiro: valor, data e descrição nas duas pernas e as
+ * contas cruzadas (origem/destino podem trocar). Filtrado por usuário
+ * + grupo + perna, para nunca tocar lançamento de outra pessoa.
+ */
+export async function updateTransferGroup(input: {
+  groupId: string;
+  userId: string;
+  fromAccountId: string;
+  toAccountId: string;
+  description: string;
+  amountCents: number;
+  date: string;
+}) {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const client = fluxSupabase;
+  const legs = [
+    { leg: 'out', account_id: input.fromAccountId, transfer_counterpart_account_id: input.toAccountId },
+    { leg: 'in', account_id: input.toAccountId, transfer_counterpart_account_id: input.fromAccountId },
+  ];
+  for (const leg of legs) {
+    const { error } = await client
+      .from('flux_transactions')
+      .update({
+        account_id: leg.account_id,
+        transfer_counterpart_account_id: leg.transfer_counterpart_account_id,
+        description: input.description,
+        amount_cents: input.amountCents,
+        occurred_on: input.date,
+      })
+      .eq('user_id', input.userId)
+      .eq('transfer_group_id', input.groupId)
+      .eq('transfer_leg', leg.leg);
+    if (error) {
+      if (isSchemaMissingError(error)) {
+        throw new Error('Falta aplicar a migration da transferência (20261214220000) no Supabase. Nada foi alterado nesta perna.');
+      }
+      throw error;
+    }
+  }
+}
+
+/** Exclui as duas pernas do grupo juntas. */
+export async function deleteTransferGroup(groupId: string, userId: string) {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const { error } = await fluxSupabase
+    .from('flux_transactions')
+    .delete()
+    .eq('user_id', userId)
+    .eq('transfer_group_id', groupId);
+  if (error) throw error;
 }
