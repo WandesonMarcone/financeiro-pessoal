@@ -219,6 +219,8 @@ export function buildInvoices(
   };
   for (const row of rows) {
     if (row.creditCardId !== card.id || row.status === 'ignored') continue;
+    // Transferência entre contas nunca é item nem pagamento de fatura.
+    if (row.kind === 'transfer') continue;
     const cycle = row.invoiceCycle || invoiceCycleForDate(row.date, closingDay);
     if (row.isInvoicePayment) bucket(cycle).payments.push(row);
     else bucket(cycle).items.push(row);
