@@ -2,7 +2,7 @@
 // Sem rede, sem Supabase e sem relógio escondido: quem chama passa a data,
 // o que permite testar tudo com node:test (tests/finance.test.mjs).
 
-export type TransactionKind = 'income' | 'expense';
+export type TransactionKind = 'income' | 'expense' | 'transfer';
 
 export type MonthlyTransaction = {
   kind: TransactionKind;
@@ -22,6 +22,15 @@ export type MonthlyTransaction = {
    * saída que quita a fatura) — ver accountBalance.
    */
   isInvoicePayment?: boolean | null;
+  /**
+   * Transferência entre contas (kind 'transfer'): a perna 'out' sai
+   * da conta de origem e a 'in' entra na de destino. Não é receita
+   * nem despesa — fora dos totais do mês e dos relatórios, dentro do
+   * saldo das duas contas. Perna sem direção (transferência antiga
+   * importada de documento, sem par) não move saldo: não adivinhamos
+   * para onde o dinheiro foi.
+   */
+  transferLeg?: 'out' | 'in' | string | null;
 };
 
 export type MonthlyTotals = {
@@ -104,6 +113,8 @@ export function totalsForMonth(rows: MonthlyTransaction[], monthKey: string): Mo
     if (row.status === 'ignored') continue;
     // Pagamento de fatura não é despesa de novo (anti-dupla-contagem).
     if (row.isInvoicePayment) continue;
+    // Transferência só move saldo entre contas: não é receita/despesa.
+    if (row.kind === 'transfer') continue;
     if (row.status === 'pending') {
       pendingCount += 1;
       if (row.kind === 'income') pendingIncomeCents += row.amountCents;
@@ -174,6 +185,8 @@ export type AccountBalance = {
  * Compra de cartão (sem conta) não mexe em saldo de conta; quem sai
  * da conta é o pagamento da fatura (isInvoicePayment, despesa com
  * conta), que entra aqui normalmente e fica fora dos totais do mês.
+ * Transferência entra com o sinal da perna ('out' sai, 'in' entra);
+ * perna sem direção não move saldo.
  */
 export function accountBalance(
   openingBalanceCents: number,
@@ -189,10 +202,18 @@ export function accountBalance(
   let pendingExpenseCents = 0;
   for (const row of rows) {
     if (row.accountId !== accountId || row.status === 'ignored') continue;
-    const signed = row.kind === 'income' ? row.amountCents : -row.amountCents;
+    const signed = row.kind === 'income'
+      ? row.amountCents
+      : row.kind === 'expense'
+        ? -row.amountCents
+        : row.transferLeg === 'in'
+          ? row.amountCents
+          : row.transferLeg === 'out'
+            ? -row.amountCents
+            : 0;
     if (row.status === 'pending') {
-      if (row.kind === 'income') pendingIncomeCents += row.amountCents;
-      else pendingExpenseCents += row.amountCents;
+      if (signed > 0) pendingIncomeCents += signed;
+      else if (signed < 0) pendingExpenseCents += -signed;
       continue;
     }
     if (row.date <= todayKey) currentCents += signed;
