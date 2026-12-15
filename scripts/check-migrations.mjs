@@ -146,6 +146,32 @@ if (!cartaoMigration) {
   }
 }
 
+// Transferência entre contas (20261214220000): grupo que liga as
+// duas pernas, direção ('out'/'in') e conta contrapartida; kind
+// aceitando 'transfer'. Sem isso o app desativa a transferência com
+// aviso — nunca grava como despesa/receita.
+const transferenciaMigration = files.find((name) => name.includes('flux_transferencia_entre_contas'));
+if (!transferenciaMigration) {
+  failures.push('flux_transactions: migration de transferência entre contas não encontrada');
+} else {
+  const texto = readFileSync(join(dir, transferenciaMigration), 'utf8').toLowerCase();
+  const trechos = [
+    'add column if not exists transfer_group_id uuid',
+    "add column if not exists transfer_leg text check (transfer_leg in ('out', 'in'))",
+    'add column if not exists transfer_counterpart_account_id uuid references public.flux_accounts(id) on delete set null',
+    "check (kind in ('income', 'expense', 'transfer'))",
+    'flux_transactions_transfer_group_idx',
+  ];
+  for (const trecho of trechos) {
+    if (!texto.includes(trecho)) {
+      failures.push(`flux_transactions: migration de transferência sem "${trecho}"`);
+    }
+  }
+  if (/drop table|delete from|truncate/.test(texto)) {
+    failures.push('flux_transactions: migration de transferência não pode apagar dados');
+  }
+}
+
 if (!sql.includes('auth.uid()')) {
   failures.push('nenhuma política usa auth.uid()');
 }
