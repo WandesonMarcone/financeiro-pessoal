@@ -218,3 +218,49 @@ para o projeto Free não ser pausado por inatividade.
   (9 testes: fechamento vs dia seguinte, vencimento em mês curto,
   resto, dez→jan, estados da fatura, anti-dupla-contagem, parcial,
   uso do limite, dues e backup). Suíte total: 57 testes.
+
+## Transferência entre contas e relatórios por categoria (dezembro de 2026)
+
+- Modelo real encontrado: `flux_transactions` já aceitava
+  `kind='transfer'` desde a migration inicial, mas sem grupo/direção
+  — transferência importada de documento nascia solta, era filtrada
+  fora da tela e não movia saldo. Migration idempotente
+  `20261214220000_flux_transferencia_entre_contas.sql` (na PR, **sem
+  aplicar**): `transfer_group_id`, `transfer_leg` ('out'/'in'),
+  `transfer_counterpart_account_id` e índice do grupo; o check de
+  `kind` é localizado pelo conteúdo e recriado com 'transfer', caso
+  produção divirja do repo. Sem a migration, o app sonda a coluna e
+  desativa a transferência com aviso — nunca grava como
+  despesa/receita. Relatórios são só leitura e funcionam sem ela.
+- Regra de ouro: transferência não é receita nem despesa. Fora dos
+  totais do mês (`totalsForMonth` ignora `kind='transfer'`) e dos
+  relatórios; dentro do saldo das duas contas com o sinal da perna
+  (`accountBalance`). Perna sem direção (antiga/importada) não move
+  saldo — não adivinhamos para onde o dinheiro foi — e agora aparece
+  na lista em vez de sumir.
+- Formulário no lançamento manual: tipo "Transferência entre
+  contas", origem/destino diferentes (validado), valor, data,
+  descrição opcional. Duas pernas em insert único (atômico),
+  `external_key` `transfer:<grupo>:out|in` (gravar de novo não
+  duplica; se uma perna falhar de verdade, a outra é desfeita para
+  não sobrar órfã). Lista colapsa o par numa linha "origem →
+  destino"; editar/excluir mexem nas duas pernas juntas.
+- Relatórios por categoria na visão geral, seguindo o mês navegado:
+  despesas/receitas com valor, % do realizado e barra, "Sem
+  categoria" própria, comparação com o mês anterior (R$ e %; mês
+  anterior zero = sem percentual inventado, categoria que caiu a
+  zero continua visível), pendente separado e rotulado. Fora:
+  transferência, pagamento de fatura, ignorado. Clique na categoria
+  filtra Lançamentos do mês (inclusive "Sem categoria"). Estado
+  vazio honesto; grade de duas colunas no desktop, uma no celular.
+- Backup exporta/restaura as pernas com grupo e contrapartida
+  remapeada, dedupe por `external_key`; backup antigo continua
+  restaurável; sem a migration no banco, restaura sem grupo/direção
+  e avisa a contagem. CSV assina a perna que sai como negativa.
+- Lógica pura em `src/transferencia.ts` e `src/relatorios.ts`,
+  testada em `tests/transferencia-relatorios.test.mjs` (10 testes:
+  pernas/chaves, origem=destino recusado, fora dos totais/relatório
+  e dentro dos dois saldos, perna sem direção, colapso da lista,
+  soma/percentual/sem categoria, comparação incl. anterior zero,
+  pendente fora do realizado, mês vazio, backup sem duplicar).
+  Suíte total: 67 testes.
