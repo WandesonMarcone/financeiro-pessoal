@@ -13,8 +13,9 @@ import { CATEGORY_COLORS, categoryDisplayLabel, categorySlug, categoryUsage, del
 import { INSTALL_DISMISS_KEY, installInviteDismissed, isIosDevice, isStandaloneDisplay, registerServiceWorker, type BeforeInstallPromptEvent } from './pwa';
 import { DEFAULT_EMAIL_TERMS, connectionStatusLabel, parseTermsInput, providerLabel, termsToInput, type EmailProvider } from './email';
 import { appUrl, isRecoveryReturn, recoveryErrorMessage, validateNewPassword } from './senha';
-import { accountsSummary, categoriesSummary, emailSummary, initialSettingsSection, matchesCategorySearch, recurringSummary, type SettingsSectionKey } from './configuracoes';
-import { analyzeDocument, clearPendingUpload, downloadDocument, exportBackup, fluxSupabase, importDocumentTransactions, importStatementTransactions, prepareRestore, restoreBackup, listAccounts, listAliases, listCategories, listCreditCards, listDocuments, listRecurring, listTransactions, loadPendingUpload, preparePdfForAnalysis, saveAccount, saveAlias, saveCategory, saveCreditCard, saveRecurring, saveTransaction, savePendingUpload, syncDocumentDrive, updateAccount, updateCreditCard, updateDocument, updateTransaction, deleteTransaction, uploadDocument, generateRecurringTransactions, markTransactionPaid, ignoreTransaction, checkCardSchema, saveInstallmentPurchase, deleteInstallmentsFrom, payInvoice, checkTransferSchema, saveTransfer, updateTransferGroup, deleteTransferGroup, checkCategoryArchiveSchema, createCategory, updateCategory, deleteCategory, countCategoryUsage, getEmailStatus, startEmailConnect, syncEmailDocuments, disconnectEmail, EmailFunctionError, type EmailStatus, type FluxAccount, type FluxAlias, type FluxCategory, type FluxCreditCard, type FluxDocument, type FluxRecurring } from './fluxData';
+import { accountsSummary, categoriesSummary, documentPasswordsSummary, emailSummary, initialSettingsSection, matchesCategorySearch, recurringSummary, type SettingsSectionKey } from './configuracoes';
+import { DOCUMENT_PASSWORD_LABEL_SUGGESTIONS, PDF_PASSWORD_REQUIRED_MESSAGE } from './documentPasswords';
+import { analyzeDocument, clearPendingUpload, downloadDocument, exportBackup, fluxSupabase, importDocumentTransactions, importStatementTransactions, prepareRestore, restoreBackup, listAccounts, listAliases, listCategories, listCreditCards, listDocuments, listRecurring, listTransactions, loadPendingUpload, preparePdfForAnalysis, saveAccount, saveAlias, saveCategory, saveCreditCard, saveRecurring, saveTransaction, savePendingUpload, syncDocumentDrive, updateAccount, updateCreditCard, updateDocument, updateTransaction, deleteTransaction, uploadDocument, generateRecurringTransactions, markTransactionPaid, ignoreTransaction, checkCardSchema, saveInstallmentPurchase, deleteInstallmentsFrom, payInvoice, checkTransferSchema, saveTransfer, updateTransferGroup, deleteTransferGroup, checkCategoryArchiveSchema, createCategory, updateCategory, deleteCategory, countCategoryUsage, getEmailStatus, startEmailConnect, syncEmailDocuments, disconnectEmail, EmailFunctionError, listDocumentPasswords, saveDocumentPassword, deleteDocumentPassword, unlockDocumentPdf, PdfPasswordProtectedError, DocumentPasswordsFunctionError, type DocumentPasswordsStatus, type EmailStatus, type FluxAccount, type FluxAlias, type FluxCategory, type FluxCreditCard, type FluxDocument, type FluxRecurring } from './fluxData';
 
 type Section = 'overview' | 'transactions' | 'documents' | 'deliveries' | 'settings';
 type Transaction = { id: string; description: string; category: string; categoryId: string | null; accountId: string | null; date: string; amountCents: number; kind: 'income' | 'expense' | 'transfer'; transferGroupId?: string | null; transferLeg?: string | null; transferCounterpartAccountId?: string | null; status?: 'paid' | 'pending' | 'ignored' | string | null; source?: string | null; creditCardId?: string | null; installmentGroupId?: string | null; installmentNumber?: number | null; installmentCount?: number | null; invoiceCycle?: string | null; isInvoicePayment?: boolean | null };
@@ -809,6 +810,35 @@ function DocumentsV3({ userId, accounts, cards, categories, onNotice }: { userId
     return account?.institution || account?.name || null;
   }
 
+  // PDF protegido: a leitura local (pdfjs) não abre sem senha, então o
+  // desbloqueio acontece no servidor com as senhas salvas por tipo de
+  // documento — a senha nunca vem para o app. Se nenhuma abrir, o
+  // documento fica pendente e o aviso diz onde cadastrar a senha.
+  async function analyzePdfDocument(document: FluxDocument, file: File) {
+    const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    if (!isPdf) { await analyzeDocument(document.id!); return; }
+    try {
+      const pdfInput = await preparePdfForAnalysis(file);
+      await analyzeDocument(document.id!, pdfInput);
+    } catch (error) {
+      if (!(error instanceof PdfPasswordProtectedError)) throw error;
+      try {
+        const pdfInput = await unlockDocumentPdf(document.id!);
+        await analyzeDocument(document.id!, pdfInput);
+      } catch (unlockError) {
+        if (userId) {
+          await updateDocument(document.id!, userId, { status: 'pending' }).catch(() => undefined);
+        }
+        throw new Error(
+          unlockError instanceof DocumentPasswordsFunctionError
+            && unlockError.code === 'pdf_password_required'
+            ? PDF_PASSWORD_REQUIRED_MESSAGE
+            : unlockError instanceof Error ? unlockError.message : PDF_PASSWORD_REQUIRED_MESSAGE,
+        );
+      }
+    }
+  }
+
   async function processFile(file: File, queuedMetadata?: Parameters<typeof uploadDocument>[2]) {
     if (!userId) return;
     if (!queuedMetadata && !canUpload) { onNotice('Complete todas as seleções do documento antes de escolher o arquivo.'); return; }
@@ -822,8 +852,7 @@ function DocumentsV3({ userId, accounts, cards, categories, onNotice }: { userId
       await savePendingUpload({ userId, file, metadata });
       const document = await uploadDocument(userId, file, metadata);
       onNotice(`${document.file_name} foi armazenado. Identificando o conteúdo…`);
-      const pdfInput = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf') ? await preparePdfForAnalysis(file) : undefined;
-      await analyzeDocument(document.id!, pdfInput);
+      await analyzePdfDocument(document, file);
       await refresh();
       await clearPendingUpload();
       onNotice(`${document.file_name} foi processado. O sistema só pedirá revisão se encontrar baixa confiabilidade.`);
@@ -847,8 +876,7 @@ function DocumentsV3({ userId, accounts, cards, categories, onNotice }: { userId
     setBusy(true);
     try {
       const file = await downloadDocument(document);
-      const pdfInput = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf') ? await preparePdfForAnalysis(file) : undefined;
-      await analyzeDocument(document.id, pdfInput);
+      await analyzePdfDocument(document, file);
       await refresh();
       onNotice(`${document.file_name} foi reprocessado.`);
     } catch (error) { onNotice(error instanceof Error ? `Não foi possível reprocessar: ${error.message}` : 'Não foi possível reprocessar o documento.'); }
@@ -1001,6 +1029,11 @@ function Settings({ initialSection, onNavigate, userId, accounts, categories, cr
   const [emailBusy, setEmailBusy] = useState<EmailProvider | null>(null);
   const [emailTerms, setEmailTerms] = useState(termsToInput(DEFAULT_EMAIL_TERMS));
   const [emailWindowDays, setEmailWindowDays] = useState(30);
+  const [docPasswordsStatus, setDocPasswordsStatus] = useState<DocumentPasswordsStatus | null>(null);
+  const [docPasswordsUnavailable, setDocPasswordsUnavailable] = useState('');
+  const [docPasswordBusy, setDocPasswordBusy] = useState(false);
+  const [docPasswordLabel, setDocPasswordLabel] = useState('');
+  const [docPasswordValue, setDocPasswordValue] = useState('');
   useEffect(() => {
     if (!fluxSupabase || !userId) return;
     let cancelled = false;
@@ -1024,6 +1057,52 @@ function Settings({ initialSection, onNavigate, userId, accounts, categories, cr
   async function refreshEmailStatus() {
     try { setEmailStatus(await getEmailStatus()); setEmailUnavailable(''); }
     catch { /* mantém o estado anterior; a mensagem da ação já avisou */ }
+  }
+  useEffect(() => {
+    if (!fluxSupabase || !userId) return;
+    let cancelled = false;
+    listDocumentPasswords()
+      .then(status => { if (!cancelled) { setDocPasswordsStatus(status); setDocPasswordsUnavailable(''); } })
+      .catch(err => {
+        if (cancelled) return;
+        setDocPasswordsUnavailable(err instanceof DocumentPasswordsFunctionError && err.code === 'function_not_deployed'
+          ? 'A função de senhas de documentos ainda não foi publicada no Supabase (deploy da edge function document-passwords).'
+          : 'Não foi possível consultar as senhas de documentos.');
+      });
+    return () => { cancelled = true; };
+  }, [userId]);
+  async function refreshDocPasswords() {
+    try { setDocPasswordsStatus(await listDocumentPasswords()); setDocPasswordsUnavailable(''); }
+    catch { /* mantém o estado anterior; a mensagem da ação já avisou */ }
+  }
+  async function saveDocPassword(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const label = docPasswordLabel.trim();
+    if (!label || !docPasswordValue) { setMessage('Informe o tipo/rótulo e a senha do documento.'); return; }
+    setDocPasswordBusy(true);
+    try {
+      const result = await saveDocumentPassword(label, docPasswordValue);
+      // O valor sai da tela assim que salva; depois disso só o rótulo aparece.
+      setDocPasswordValue('');
+      setDocPasswordLabel('');
+      setMessage(result.replaced
+        ? `Senha de "${result.password.label}" atualizada. PDFs desse tipo abrem sozinhos na análise.`
+        : `Senha de "${result.password.label}" salva com segurança. PDFs desse tipo abrem sozinhos na análise.`);
+      await refreshDocPasswords();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : 'Não foi possível salvar a senha.');
+    } finally { setDocPasswordBusy(false); }
+  }
+  async function deleteDocPassword(id: string, label: string) {
+    if (!window.confirm(`Excluir a senha de "${label}"? PDFs desse tipo voltam a ficar pendentes até cadastrar de novo.`)) return;
+    setDocPasswordBusy(true);
+    try {
+      await deleteDocumentPassword(id);
+      setMessage(`Senha de "${label}" excluída.`);
+      await refreshDocPasswords();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : 'Não foi possível excluir a senha.');
+    } finally { setDocPasswordBusy(false); }
   }
   async function connectEmail(provider: EmailProvider) {
     setEmailBusy(provider);
@@ -1249,6 +1328,29 @@ function Settings({ initialSection, onNavigate, userId, accounts, categories, cr
       <p className="muted">Cada busca examina até 50 mensagens e importa até 20 anexos (PDF/JPEG/PNG/WebP de até 10 MB). Anexo já importado não duplica. E-mail sem anexo não é importado. A busca é manual ("Buscar agora"); automática fica para depois, sem custo novo.</p>
     </>}
   </div>;
+  const docPasswordsPanel = <div className="panel">
+    <p className="eyebrow">SENHAS DE DOCUMENTOS</p><h2>PDFs protegidos abrem sozinhos</h2>
+    <p className="muted">A maioria das faturas e contas em PDF vem com senha (em geral o CPF). Cadastre a senha <strong>uma vez por tipo de documento</strong> e o Fluxo abre o PDF sozinho na análise. A senha fica <strong>cifrada no servidor</strong>: aqui você só vê o tipo e "salva" — o valor nunca volta para a tela, não entra no backup e dá para excluir quando quiser. Se a senha for o CPF, o sistema também tenta os formatos que os bancos usam (só dígitos, formatado, primeiros dígitos).</p>
+    {!fluxSupabase && <div className="notice">Supabase não configurado neste aparelho; as senhas de documentos precisam dele.</div>}
+    {fluxSupabase && !docPasswordsStatus && !docPasswordsUnavailable && <p className="muted">Consultando as senhas salvas…</p>}
+    {docPasswordsUnavailable && <div className="notice">Senhas de documentos aguardando configuração: {docPasswordsUnavailable} Passo a passo em <strong>docs/SENHAS_DOCUMENTOS.md</strong> no repositório.</div>}
+    {docPasswordsStatus && !docPasswordsStatus.migration_applied && <div className="notice">Senhas de documentos aguardando configuração: falta aplicar a migration <strong>20261216180000_flux_document_passwords.sql</strong> no Supabase e publicar a função <strong>document-passwords</strong>. Passo a passo em <strong>docs/SENHAS_DOCUMENTOS.md</strong>.</div>}
+    {docPasswordsStatus?.migration_applied && !docPasswordsStatus.configured && <div className="notice">Senhas de documentos aguardando configuração: falta o secret de cifragem no servidor (o mesmo dos tokens de e-mail). Passo a passo em <strong>docs/SENHAS_DOCUMENTOS.md</strong>.</div>}
+    {docPasswordsStatus?.migration_applied && <>
+      {docPasswordsStatus.passwords.length === 0 && <p className="muted">Nenhuma senha salva ainda. Cadastre a primeira abaixo — por exemplo, "Fatura cartão" com a senha que o banco usa.</p>}
+      {docPasswordsStatus.passwords.map(item => <div className="setting-row" key={item.id}><div><strong>{item.label}</strong><span>Senha salva com segurança</span></div><div><span className="tag ready">Salva</span><button type="button" className="text-button" disabled={docPasswordBusy} onClick={() => void deleteDocPassword(item.id, item.label)}>Excluir</button></div></div>)}
+      <form className="compact-form" onSubmit={saveDocPassword}>
+        <p className="eyebrow">NOVA SENHA DE DOCUMENTO</p>
+        <div className="form-grid">
+          <label>Tipo / rótulo<input value={docPasswordLabel} onChange={event => setDocPasswordLabel(event.target.value)} placeholder="Ex.: Fatura cartão" list="doc-password-labels" maxLength={60} autoComplete="off" /></label>
+          <label>Senha do PDF<input type="password" value={docPasswordValue} onChange={event => setDocPasswordValue(event.target.value)} placeholder="Senha que abre o PDF" maxLength={128} autoComplete="off" /></label>
+        </div>
+        <datalist id="doc-password-labels">{DOCUMENT_PASSWORD_LABEL_SUGGESTIONS.map(label => <option key={label} value={label} />)}</datalist>
+        <button className="secondary" type="submit" disabled={docPasswordBusy || !docPasswordLabel.trim() || !docPasswordValue}>{docPasswordBusy ? 'Salvando…' : 'Salvar senha'}</button>
+        <p className="muted">Cadastrar de novo com o mesmo tipo substitui a senha. Depois de salvar, o valor some da tela e não é mostrado de novo.</p>
+      </form>
+    </>}
+  </div>;
   const installPanel = <div className="panel">
     <p className="eyebrow">NO CELULAR</p><h2>Instalar o Fluxo</h2>
     {standalone
@@ -1272,6 +1374,7 @@ function Settings({ initialSection, onNavigate, userId, accounts, categories, cr
     { key: 'categories', title: 'Categorias', summary: categoriesSummary(categories.length - archivedCount, archivedCount), content: categoriesPanel },
     { key: 'recurring', title: 'Recorrências', summary: recurringSummary(recurring.length), content: recurringPanel },
     { key: 'email', title: 'E-mail', summary: emailSummary(emailStatus ? emailStatus.connections : null, emailStatus?.pending_review ?? 0), content: emailPanel },
+    { key: 'document-passwords', title: 'Senhas de documentos', summary: documentPasswordsSummary(docPasswordsStatus ? docPasswordsStatus.passwords.length : null), content: docPasswordsPanel },
     { key: 'backup', title: 'Backup e restauração', summary: 'Cópia completa dos seus dados (JSON/CSV)', content: backupPanel },
     ...(standalone ? [] : [{ key: 'install' as SettingsSectionKey, title: 'Instalar no celular', summary: installPromptAvailable ? 'Pronto para instalar neste aparelho' : 'Abrir o Fluxo como aplicativo', content: installPanel }]),
     { key: 'integrations', title: 'Integrações', summary: 'Extrato OFX/CSV e automatizações', content: integrationsPanel },
