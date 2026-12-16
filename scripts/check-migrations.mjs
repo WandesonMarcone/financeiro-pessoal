@@ -233,6 +233,39 @@ if (!emailMigration) {
   }
 }
 
+// Senhas de documentos (20261216180000): senha de PDF cifrada SEM
+// política para o cliente (só service role), um rótulo por usuário.
+// Qualquer política nessa tabela exporia a senha ao cliente.
+const senhasMigration = files.find((name) => name.includes('flux_document_passwords'));
+if (!senhasMigration) {
+  failures.push('flux_document_passwords: migration de senhas de documentos não encontrada');
+} else {
+  const texto = readFileSync(join(dir, senhasMigration), 'utf8').toLowerCase();
+  const trechos = [
+    'create table if not exists public.flux_document_passwords',
+    'password_ciphertext text not null',
+    'label_normalized text not null',
+    'alter table public.flux_document_passwords enable row level security',
+    'revoke all on public.flux_document_passwords from anon, authenticated',
+    'grant all on public.flux_document_passwords to service_role',
+    'flux_document_passwords_user_label_uidx',
+  ];
+  for (const trecho of trechos) {
+    if (!texto.includes(trecho)) {
+      failures.push(`flux_document_passwords: migration sem "${trecho}"`);
+    }
+  }
+  if (/create policy [^;]*on public\.flux_document_passwords/.test(texto)) {
+    failures.push('flux_document_passwords: política na tabela de senhas expõe segredo ao cliente');
+  }
+  if (/grant [^;]*on public\.flux_document_passwords to (anon|authenticated)/.test(texto)) {
+    failures.push('flux_document_passwords: grant para anon/authenticated expõe segredo ao cliente');
+  }
+  if (/drop table|delete from|truncate/.test(texto)) {
+    failures.push('flux_document_passwords: migration não pode apagar dados');
+  }
+}
+
 if (!sql.includes('auth.uid()')) {
   failures.push('nenhuma política usa auth.uid()');
 }
