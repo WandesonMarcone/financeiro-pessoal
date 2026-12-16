@@ -12,6 +12,7 @@ import { categoryReport, type CategoryReportLine, type CategoryReportSide } from
 import { CATEGORY_COLORS, categoryDisplayLabel, categorySlug, categoryUsage, deleteCategoryBlock, isArchivedCategory, kindChangeBlock, selectableCategories, validateCategoryInput } from './categorias';
 import { INSTALL_DISMISS_KEY, installInviteDismissed, isIosDevice, isStandaloneDisplay, registerServiceWorker, type BeforeInstallPromptEvent } from './pwa';
 import { DEFAULT_EMAIL_TERMS, connectionStatusLabel, parseTermsInput, providerLabel, termsToInput, type EmailProvider } from './email';
+import { appUrl, isRecoveryReturn, recoveryErrorMessage, validateNewPassword } from './senha';
 import { analyzeDocument, clearPendingUpload, downloadDocument, exportBackup, fluxSupabase, importDocumentTransactions, importStatementTransactions, prepareRestore, restoreBackup, listAccounts, listAliases, listCategories, listCreditCards, listDocuments, listRecurring, listTransactions, loadPendingUpload, preparePdfForAnalysis, saveAccount, saveAlias, saveCategory, saveCreditCard, saveRecurring, saveTransaction, savePendingUpload, syncDocumentDrive, updateAccount, updateCreditCard, updateDocument, updateTransaction, deleteTransaction, uploadDocument, generateRecurringTransactions, markTransactionPaid, ignoreTransaction, checkCardSchema, saveInstallmentPurchase, deleteInstallmentsFrom, payInvoice, checkTransferSchema, saveTransfer, updateTransferGroup, deleteTransferGroup, checkCategoryArchiveSchema, createCategory, updateCategory, deleteCategory, countCategoryUsage, getEmailStatus, startEmailConnect, syncEmailDocuments, disconnectEmail, EmailFunctionError, type EmailStatus, type FluxAccount, type FluxAlias, type FluxCategory, type FluxCreditCard, type FluxDocument, type FluxRecurring } from './fluxData';
 
 type Section = 'overview' | 'transactions' | 'documents' | 'deliveries' | 'settings';
@@ -35,6 +36,10 @@ const categoryOptionLabel = (category: FluxCategory, categories: FluxCategory[])
 
 function App() {
   const [authenticated, setAuthenticated] = useState<boolean | null>(fluxSupabase ? null : true);
+  // Retorno do link "Esqueci minha senha": mostra a tela de definir nova
+  // senha antes de entrar, mesmo já havendo sessão criada pelo link.
+  const [recoveringPassword, setRecoveringPassword] = useState(() => Boolean(fluxSupabase) && isRecoveryReturn(window.location.hash, window.location.search));
+  const [authNotice] = useState(() => recoveryErrorMessage(window.location.hash, window.location.search) ?? '');
   const [section, setSection] = useState<Section>('overview');
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [accounts, setAccounts] = useState<FluxAccount[]>([]);
@@ -102,7 +107,7 @@ function App() {
   useEffect(() => {
     if (!fluxSupabase) return;
     void fluxSupabase.auth.getSession().then(({ data }) => setAuthenticated(Boolean(data.session)));
-    const { data } = fluxSupabase.auth.onAuthStateChange((_event, session) => { setAuthenticated(Boolean(session)); });
+    const { data } = fluxSupabase.auth.onAuthStateChange((event, session) => { setAuthenticated(Boolean(session)); if (event === 'PASSWORD_RECOVERY') setRecoveringPassword(true); });
     return () => data.subscription.unsubscribe();
   }, []);
   useEffect(() => {
@@ -194,8 +199,9 @@ function App() {
   );
   const dueAlertCount = due.overdue.length + due.today.length
     + invoiceDue.overdue.length + invoiceDue.today.length;
+  if (fluxSupabase && recoveringPassword) return <NewPasswordScreen onDone={() => setRecoveringPassword(false)} />;
   if (authenticated === null) return <div className="auth-loading">Carregando sua sessão…</div>;
-  if (fluxSupabase && !authenticated) return <AuthScreen />;
+  if (fluxSupabase && !authenticated) return <AuthScreen initialMessage={authNotice} />;
   function openNewForm() {
     setEditingTransaction(null); setFormKind('expense'); setFormMethod('account');
     setFormParcelado(false); setFormInstallments(2); setFormAmountMode('total');
@@ -462,9 +468,9 @@ function App() {
 <button className="primary" type="submit">{editingTransaction ? 'Salvar alterações' : formKind === 'transfer' ? 'Salvar transferência' : formParcelado && formMethod === 'card' ? `Salvar em ${formInstallments}x no cartão` : 'Salvar lançamento'}</button></form></div>}</div>;
 }
 const sectionTitle = (section: Section) => ({ overview: 'Visão geral', transactions: 'Lançamentos', documents: 'Documentos', deliveries: 'Controle de entregas', settings: 'Configurações' }[section]);
-function AuthScreen() {
+function AuthScreen({ initialMessage = '' }: { initialMessage?: string }) {
   const [email, setEmail] = useState(''); const [password, setPassword] = useState('');
-  const [busy, setBusy] = useState(false); const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false); const [message, setMessage] = useState(initialMessage);
   async function submit(event: React.FormEvent) {
     event.preventDefault(); if (!fluxSupabase) return; setBusy(true); setMessage('');
     try {
@@ -475,9 +481,40 @@ function AuthScreen() {
   }
   async function recover() {
     if (!fluxSupabase || !email) { setMessage('Informe seu e-mail para recuperar a senha.'); return; }
-    setBusy(true); setMessage(''); const { error } = await fluxSupabase.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin }); setBusy(false); setMessage(error ? error.message : 'Enviamos as instruções de recuperação para o seu e-mail.');
+    setBusy(true); setMessage(''); const { error } = await fluxSupabase.auth.resetPasswordForEmail(email, { redirectTo: appUrl(window.location.origin, import.meta.env.BASE_URL) }); setBusy(false); setMessage(error ? error.message : 'Enviamos as instruções de recuperação para o seu e-mail.');
   }
   return <div className="auth-shell"><div className="auth-card"><div className="brand auth-brand"><div className="brand-mark">F</div><div><strong>Fluxo</strong><span>finanças pessoais</span></div></div><p className="eyebrow">ÁREA PRIVADA</p><h1>Bem-vindo de volta.</h1><p className="auth-copy">Acesso somente para usuários já cadastrados. Novos cadastros estão fechados.</p><form onSubmit={submit}><label>E-mail<input type="email" value={email} onChange={event => setEmail(event.target.value)} required placeholder="seu@email.com" autoComplete="email" /></label><label>Senha<input type="password" value={password} onChange={event => setPassword(event.target.value)} required minLength={8} placeholder="Mínimo de 8 caracteres" autoComplete="current-password" /></label><button className="primary" disabled={busy}>{busy ? 'Aguarde…' : 'Entrar'}</button></form>{message && <p className="auth-message">{message}</p>}<div className="auth-actions"><button className="text-button" onClick={() => void recover()} disabled={busy}>Esqueci minha senha</button></div></div></div>;
+}
+function NewPasswordScreen({ onDone }: { onDone: () => void }) {
+  const [password, setPassword] = useState(''); const [confirmation, setConfirmation] = useState('');
+  const [busy, setBusy] = useState(false); const [message, setMessage] = useState('');
+  function leave() {
+    // Limpa o retorno de recuperação da URL para não reabrir esta tela.
+    window.history.replaceState(null, '', appUrl(window.location.origin, import.meta.env.BASE_URL));
+    onDone();
+  }
+  async function backToLogin() {
+    // Sem trocar a senha, encerra a sessão criada pelo link.
+    if (fluxSupabase) await fluxSupabase.auth.signOut();
+    leave();
+  }
+  async function submit(event: React.FormEvent) {
+    event.preventDefault(); if (!fluxSupabase) return;
+    const problem = validateNewPassword(password, confirmation);
+    if (problem) { setMessage(problem); return; }
+    setBusy(true); setMessage('');
+    try {
+      const { error } = await fluxSupabase.auth.updateUser({ password });
+      if (error) throw error;
+      leave();
+    } catch (error) {
+      const text = error instanceof Error ? error.message : '';
+      setMessage(/session|token|expired/i.test(text)
+        ? 'Esse link de recuperação expirou ou já foi usado. Volte ao login e toque em "Esqueci minha senha" para receber um novo.'
+        : text || 'Não foi possível salvar a nova senha.');
+    } finally { setBusy(false); }
+  }
+  return <div className="auth-shell"><div className="auth-card"><div className="brand auth-brand"><div className="brand-mark">F</div><div><strong>Fluxo</strong><span>finanças pessoais</span></div></div><p className="eyebrow">RECUPERAÇÃO DE SENHA</p><h1>Definir nova senha.</h1><p className="auth-copy">Você chegou pelo link do e-mail. Escolha a nova senha para entrar.</p><form onSubmit={submit}><label>Nova senha<input type="password" value={password} onChange={event => setPassword(event.target.value)} required minLength={8} placeholder="Mínimo de 8 caracteres" autoComplete="new-password" /></label><label>Confirmar nova senha<input type="password" value={confirmation} onChange={event => setConfirmation(event.target.value)} required minLength={8} placeholder="Repita a nova senha" autoComplete="new-password" /></label><button className="primary" disabled={busy}>{busy ? 'Aguarde…' : 'Salvar nova senha e entrar'}</button></form>{message && <p className="auth-message">{message}</p>}<div className="auth-actions"><button className="text-button" onClick={() => void backToLogin()} disabled={busy}>Voltar ao login</button></div></div></div>;
 }
 function Overview({ totals, monthKey, isCurrentMonth, transactions, allTransactions, balances, unassignedCount, due, invoiceDue, creditCards, accounts, userId, todayKey, cardSchemaMissing, onNavigate, onMarkPaid, onChanged, onNotice, onLocalAdd, onLocalRemove, onCategoryFilter, categories }: { totals: ReturnType<typeof totalsForMonth>; monthKey: string; isCurrentMonth: boolean; transactions: Transaction[]; allTransactions: Transaction[]; balances: Array<{ account: FluxAccount; balance: ReturnType<typeof accountBalance> }>; unassignedCount: number; due: ReturnType<typeof classifyDue<Transaction & { kind: 'income' | 'expense' }>>; invoiceDue: ReturnType<typeof classifyDue<InvoiceDue>>; creditCards: FluxCreditCard[]; accounts: FluxAccount[]; userId: string | null; todayKey: string; cardSchemaMissing: boolean; onNavigate: (section: Section) => void; onMarkPaid: (row: Transaction) => void; onChanged: () => void; onNotice: (text: string) => void; onLocalAdd: (row: Transaction) => void; onLocalRemove: (id: string) => void; onCategoryFilter: (categoryId: string) => void; categories: FluxCategory[] }) {
   const label = monthLabel(monthKey);
