@@ -66,6 +66,35 @@ dados: as tabelas `flux_*` têm Row Level Security por usuário.
   do realizado. Transferência, pagamento de fatura e ocorrência
   descartada ficam fora. Tocar numa categoria filtra a lista de
   lançamentos do mês. Só leitura: funciona sem migration nova.
+- **Categorias próprias** em Configurações → Categorias: criar (também
+  direto do formulário de lançamento, em "+ Nova categoria", sem perder
+  o que já foi digitado), renomear, cor de uma paleta fechada (aparece
+  no ponto e na barra do relatório), subcategoria opcional e contagem
+  de uso por categoria. Nome duplicado no mesmo tipo é recusado sem
+  diferenciar acento/caixa. Trocar o tipo (receita ↔ despesa) só sem
+  nenhum uso; excluir de verdade só categoria própria, sem uso e sem
+  subcategorias — com uso, o caminho é **arquivar**: some dos
+  seletores, continua nos relatórios e no histórico, e dá para
+  reativar. Categoria do catálogo do Fluxo nunca é excluída (o app a
+  traria de volta); arquivar é o jeito de sumir com ela. Arquivar
+  depende da migration `20261215210000` (`archived_at`); sem ela
+  aplicada, só o arquivar fica desativado com aviso — criar, renomear,
+  cor, trocar tipo sem uso e excluir sem uso já funcionam. Backup
+  exporta/restaura cor e arquivada, com dedupe por nome normalizado +
+  tipo; backup antigo continua restaurável.
+- **PWA no celular**: o Fluxo instala como aplicativo (manifest +
+  ícones 192/512/maskable na identidade do app). No Android/Chrome,
+  use o botão **Instalar no celular** quando ele aparecer (ou o menu
+  ⋮ → Instalar aplicativo); no iPhone/iPad, no Safari, **Compartilhar
+  → Adicionar à Tela de Início**. O convite dispensado não insiste
+  (só volta depois de 30 dias) e em Configurações → Instalar o Fluxo
+  ficam as instruções. O service worker guarda **só o casco** do app
+  (HTML/JS/CSS/ícones): navegação é rede-primeiro e versão nova avisa
+  "nova versão disponível" para atualizar com um toque — nunca prende
+  em versão velha. **Nunca** cacheia resposta do Supabase nem dado
+  financeiro. Limite honesto: offline o app abre, mas os dados vivem
+  no Supabase e precisam de internet para carregar e salvar; a tela
+  avisa e nada é fingido como salvo offline.
 - Contas, cartões e recorrências (mensais/anuais) que **geram
   lançamentos a vencer**: ao abrir o app (e pelo botão “Gerar agora” em
   Configurações), cada vencimento até hoje vira um lançamento pendente,

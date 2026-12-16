@@ -1,6 +1,6 @@
 # Progresso
 
-Atualizado em 14/12/2026.
+Atualizado em 15/12/2026.
 
 ## Estado atual (Fluxo)
 
@@ -264,3 +264,58 @@ para o projeto Free não ser pausado por inatividade.
   soma/percentual/sem categoria, comparação incl. anterior zero,
   pendente fora do realizado, mês vazio, backup sem duplicar).
   Suíte total: 67 testes.
+
+## Categorias próprias + PWA no celular (15/12/2026)
+
+- Modelo real de `flux_categories`: `name`, `kind`
+  ('income'|'expense'), `color`, `parent_id`, `slug`, `is_system`,
+  `sort_order`, unique `(user_id, name, kind)`, RLS por usuário; o
+  catálogo do sistema é semeado pelo app. Faltava só arquivar:
+  migration idempotente `20261215210000_flux_categorias_proprias.sql`
+  (na PR, **sem aplicar**) adiciona `archived_at` (+ colunas do
+  catálogo só se faltarem, default de `is_system` vira false para
+  linhas novas e índice). Sem ela, o app sonda a coluna e desativa
+  só o arquivar com aviso; criar/renomear/cor/tipo/excluir funcionam.
+- Configurações → Categorias: criar, renomear, cor de paleta fechada,
+  subcategoria opcional, uso visível (lançamentos/recorrentes/
+  subcategorias), arquivar/reativar e excluir. Regras puras em
+  `src/categorias.ts`: duplicado no mesmo tipo recusado sem acento/
+  caixa (arquivada com o mesmo nome manda reativar), trocar tipo só
+  sem uso, excluir só própria sem uso e sem filhas, categoria do
+  sistema nunca excluída (o app semearia de volta; renomear mantém o
+  slug para não renascer). Excluir/trocar tipo conferem o uso no
+  banco antes (`countCategoryUsage`: lançamentos, recorrentes,
+  documentos, filhas), porque a tela não carrega ocorrência
+  descartada nem documento.
+- "+ Nova categoria" dentro do formulário de lançamento: cria e já
+  seleciona, sem perder o digitado. Arquivada some de todos os
+  seletores (lançamento, importação, recorrência, documentos) e
+  continua no relatório (com a cor na barra), no histórico e no
+  filtro de Lançamentos marcada "(arquivada)"; editando lançamento
+  antigo dela, ela continua selecionável só para ele.
+- Backup exporta/restaura `color`/`archived_at`; dedupe de categoria
+  por nome normalizado (sem acento/caixa) + tipo; sem a migration no
+  banco, arquivada entra ativa e o resumo conta quantas; backup
+  antigo continua restaurável.
+- PWA: `public/manifest.webmanifest` (nome Fluxo, pt-BR, standalone,
+  theme `#203631`, background `#f4f6f3`, `start_url`/`scope`
+  relativos ao subpath `/financeiro-pessoal/`), ícones 192/512/
+  maskable/apple-touch gerados por `scripts/generate-icons.py` da
+  identidade atual (quadrado lima com F sobre o fundo escuro) e metas
+  iOS/Android no `index.html` via `%BASE_URL%`.
+- Service worker `public/sw.js`: precache só do casco, navegação
+  network-first com fallback offline, arquivos com hash cache-first
+  com atualização em segundo plano, atualização do SW só com aceite
+  da tela ("nova versão disponível" → Atualizar) e limpeza de caches
+  antigos. **Nunca** cacheia Supabase, outra origem ou método
+  diferente de GET. Registro só em produção HTTPS
+  (`src/pwa.ts`), sem quebrar dev/preview.
+- Instalação: convite pelo `beforeinstallprompt` (dispensável por 30
+  dias), instruções de iPhone (Compartilhar → Adicionar à Tela de
+  Início) e painel em Configurações. Offline abre o casco e avisa
+  que os dados precisam de internet — nada fingido como salvo.
+- Testes em `tests/categorias-pwa.test.mjs` (10 novos: duplicado
+  normalizado, uso, travas de tipo/exclusão, arquivada fora do
+  seletor e dentro do relatório, backup sem duplicar, decisões PWA,
+  manifest/ícones reais, SW sem Supabase e sem skipWaiting
+  automático, index.html pelo BASE_URL). Suíte total: 77 testes.

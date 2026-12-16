@@ -172,6 +172,28 @@ if (!transferenciaMigration) {
   }
 }
 
+// Categorias próprias (20261215210000): archived_at para arquivar sem
+// apagar histórico. Criar/renomear/cor/tipo/excluir usam colunas que
+// já existem; sem a migration, só o arquivar fica desligado com aviso.
+const categoriasMigration = files.find((name) => name.includes('flux_categorias_proprias'));
+if (!categoriasMigration) {
+  failures.push('flux_categories: migration de categorias próprias não encontrada');
+} else {
+  const texto = readFileSync(join(dir, categoriasMigration), 'utf8').toLowerCase();
+  const trechos = [
+    'add column if not exists archived_at timestamptz',
+    'flux_categories_user_kind_archived_idx',
+  ];
+  for (const trecho of trechos) {
+    if (!texto.includes(trecho)) {
+      failures.push(`flux_categories: migration de categorias sem "${trecho}"`);
+    }
+  }
+  if (/drop table|delete from|truncate/.test(texto)) {
+    failures.push('flux_categories: migration de categorias não pode apagar dados');
+  }
+}
+
 if (!sql.includes('auth.uid()')) {
   failures.push('nenhuma política usa auth.uid()');
 }
