@@ -13,6 +13,7 @@ export type { FluxAlias } from './aliases';
 import type { ImportSource, PlannedImportRow } from './importacao';
 import { planGeneration, todayInSaoPaulo } from './recorrencias';
 import { invoiceCycleForDate, validDay } from './cartao';
+import type { EmailProvider } from './email';
 
 // pdfjs-dist NÃO é importado aqui de propósito: ele (e o worker de ~1,4 MB)
 // só é baixado quando um PDF é realmente preparado para análise, via
@@ -968,3 +969,111 @@ export async function deleteTransferGroup(groupId: string, userId: string) {
     .eq('transfer_group_id', groupId);
   if (error) throw error;
 }
+
+// ---------------------------------------------------------------------------
+// E-mail (Gmail/Outlook) somente leitura — regras puras em src/email.ts,
+// trabalho pesado na edge function email-documents. O cliente nunca vê
+// token: só provedor, e-mail mascarado, status e última sincronização.
+// Sem migration/secrets/apps OAuth, o status volta "aguardando
+// configuração" e a tela mostra o passo a passo — nada fingido.
+// ---------------------------------------------------------------------------
+
+export type { EmailProvider } from './email';
+
+export type EmailConnection = {
+  id: string;
+  provider: EmailProvider;
+  email_masked: string | null;
+  status: string;
+  last_sync_at: string | null;
+  last_sync_summary: {
+    messages_examined?: number; imported?: number; duplicates?: number;
+    skipped?: number; errors?: number;
+  } | null;
+  last_error: string | null;
+  search_terms: string[] | null;
+  window_days: number | null;
+};
+
+export type EmailStatus = {
+  configured: Record<EmailProvider, boolean>;
+  missing: Record<EmailProvider, string[]>;
+  migration_applied: boolean;
+  connections: EmailConnection[];
+  pending_review: number;
+  redirect_uri: string;
+};
+
+export type EmailSyncResult = {
+  provider: EmailProvider;
+  terms: string[];
+  window_days: number;
+  messages_examined: number;
+  imported: number;
+  duplicates: number;
+  skipped: number;
+  errors: number;
+};
+
+export class EmailFunctionError extends Error {
+  code: string;
+  missing: string[];
+  constructor(message: string, code: string, missing: string[] = []) {
+    super(message);
+    this.code = code;
+    this.missing = missing;
+  }
+}
+
+async function invokeEmailFunction<T>(body: Record<string, unknown>): Promise<T> {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const { data, error } = await fluxSupabase.functions.invoke('email-documents', { body });
+  if (error) {
+    const context = (error as { context?: Response }).context;
+    if (context) {
+      try {
+        const parsed = await context.clone().json() as {
+          error?: string; code?: string; missing?: string[];
+        };
+        if (parsed.error || parsed.code) {
+          throw new EmailFunctionError(
+            parsed.error || 'Não foi possível concluir a ação de e-mail.',
+            parsed.code || 'email_failed',
+            parsed.missing ?? [],
+          );
+        }
+      } catch (parseError) {
+        if (parseError instanceof EmailFunctionError) throw parseError;
+      }
+      if (context.status === 404) {
+        throw new EmailFunctionError(
+          'A função de e-mail ainda não foi publicada no Supabase.',
+          'function_not_deployed',
+        );
+      }
+    }
+    throw error;
+  }
+  return data as T;
+}
+
+export const getEmailStatus = () =>
+  invokeEmailFunction<EmailStatus>({ action: 'status' });
+
+export const startEmailConnect = (provider: EmailProvider) =>
+  invokeEmailFunction<{ auth_url: string; provider: EmailProvider }>({
+    action: 'start', provider,
+  });
+
+export const syncEmailDocuments = (
+  provider: EmailProvider,
+  terms: string[],
+  windowDays: number,
+) => invokeEmailFunction<EmailSyncResult>({
+  action: 'sync', provider, terms, window_days: windowDays,
+});
+
+export const disconnectEmail = (provider: EmailProvider) =>
+  invokeEmailFunction<{ provider: EmailProvider; disconnected: boolean; revoked_at_provider: boolean }>({
+    action: 'disconnect', provider,
+  });

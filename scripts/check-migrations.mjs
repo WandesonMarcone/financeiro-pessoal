@@ -194,6 +194,45 @@ if (!categoriasMigration) {
   }
 }
 
+// E-mail somente leitura (20261216100000): conexão segura legível pelo
+// dono, token cifrado SEM política para o cliente (só service role),
+// state OAuth idem e dedupe de documento por mensagem+anexo.
+const emailMigration = files.find((name) => name.includes('flux_email_documentos'));
+if (!emailMigration) {
+  failures.push('flux_email_connections: migration de e-mail não encontrada');
+} else {
+  const texto = readFileSync(join(dir, emailMigration), 'utf8').toLowerCase();
+  const trechos = [
+    'create table if not exists public.flux_email_tokens',
+    'alter table public.flux_email_tokens enable row level security',
+    'revoke all on public.flux_email_tokens from anon, authenticated',
+    'grant all on public.flux_email_tokens to service_role',
+    'create table if not exists public.flux_email_oauth_states',
+    'revoke all on public.flux_email_oauth_states from anon, authenticated',
+    'create policy flux_email_connections_select_own',
+    'for select to authenticated',
+    'revoke all on public.flux_email_connections from anon, authenticated',
+    'grant select on public.flux_email_connections to authenticated',
+    'flux_email_connections_user_provider_uidx',
+    'add column if not exists email_message_id text',
+    'add column if not exists email_attachment_id text',
+    'flux_documents_email_dedupe_uidx',
+    "'needs_reconnect'",
+  ];
+  for (const trecho of trechos) {
+    if (!texto.includes(trecho)) {
+      failures.push(`flux_email: migration sem "${trecho}"`);
+    }
+  }
+  // Nenhuma política pode abrir tokens/states para o cliente.
+  if (/create policy [^;]*on public\.flux_email_(tokens|oauth_states)/.test(texto)) {
+    failures.push('flux_email: política em tabela de token/state expõe segredo ao cliente');
+  }
+  if (/drop table|delete from|truncate/.test(texto)) {
+    failures.push('flux_email: migration não pode apagar dados');
+  }
+}
+
 if (!sql.includes('auth.uid()')) {
   failures.push('nenhuma política usa auth.uid()');
 }

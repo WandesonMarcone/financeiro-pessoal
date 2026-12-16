@@ -108,6 +108,12 @@ dados: as tabelas `flux_*` têm Row Level Security por usuário.
 - Documentos: upload privado (PDF e outros), leitura/análise do documento,
   conferência antes de importar lançamentos e sincronização com o Drive.
   O leitor de PDF só é baixado quando um documento é aberto para análise.
+- **E-mail (Gmail/Outlook) somente leitura** em Configurações: busca
+  faturas/boletos/contas com anexo e traz para Documentos aguardando
+  revisão, sem duplicar e sem alterar a caixa postal. Token cifrado no
+  servidor, inacessível ao cliente. Aguarda a configuração do dono
+  (migration + apps OAuth + secrets, custo zero) — passo a passo em
+  `docs/EMAIL_DOCUMENTOS.md`; sem configurar, a tela avisa.
 - Backup e restauração (Configurações): exportar backup completo em JSON
   (contas, categorias, cartões, recorrentes, lançamentos, apelidos e
   metadados de documentos — **os arquivos dos documentos não entram**;
@@ -153,7 +159,11 @@ npm run test:db # checagem local das migrations flux_* (RLS/políticas), sem red
 
 ## Pendências conhecidas
 
-- Integração com Gmail/Outlook para buscar documentos: ainda não existe.
+- Integração com Gmail/Outlook para buscar documentos: código pronto
+  (somente leitura, em Configurações → E-mail), aguardando a configuração
+  do dono — migration, apps OAuth e secrets, custo zero. Passo a passo em
+  `docs/EMAIL_DOCUMENTOS.md`. Sem configurar, a tela diz "aguardando
+  configuração" e nada é fingido como conectado.
 - `pdfjs-dist` está na linha 4.x; a atualização para a 6.x é uma PR
   separada, com teste de documento real.
 - A tabela de apelidos `flux_document_aliases` **já existia em produção**

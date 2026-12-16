@@ -100,8 +100,12 @@ export function createBackup(data: BackupData, exportedAt: string): FluxoBackup 
       transactions: data.transactions.map((row) => stripUser({ ...row })),
       aliases: data.aliases.map((row) => stripUser({ ...row })),
       documents: data.documents.map((row) => {
+        // Conexões/tokens de e-mail NUNCA entram no backup; do documento
+        // vindo de e-mail ficam só os metadados (sem ids da caixa postal).
         const { storage_path: _path, drive_file_id: _drive, drive_folder_id: _folder,
-          annual_sheet_id: _sheet, ...rest } = stripUser({ ...row }) as Record<string, unknown>;
+          annual_sheet_id: _sheet, email_connection_id: _emailConnection,
+          email_message_id: _emailMessage, email_attachment_id: _emailAttachment,
+          ...rest } = stripUser({ ...row }) as Record<string, unknown>;
         return rest as BackupDocument;
       }),
     },
