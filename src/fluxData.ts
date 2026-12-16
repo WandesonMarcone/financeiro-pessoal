@@ -345,13 +345,34 @@ export async function downloadDocument(document: FluxDocument) {
 }
 export type PdfAnalysisInput = { extracted_text: string; page_images: Array<{ page: number; data_url: string }> };
 
+/**
+ * PDF protegido por senha: quem chama tenta o desbloqueio no servidor
+ * (unlockDocumentPdf) com as senhas salvas — a senha nunca vem para
+ * cá. Sem senha que abra, o documento fica pendente com aviso honesto.
+ */
+export class PdfPasswordProtectedError extends Error {
+  constructor() {
+    super('PDF protegido por senha.');
+    this.name = 'PdfPasswordProtectedError';
+  }
+}
+
+const isPdfPasswordError = (error: unknown) =>
+  (error as { name?: string } | null)?.name === 'PasswordException';
+
 export async function preparePdfForAnalysis(file: File): Promise<PdfAnalysisInput> {
   const [pdfjsLib, pdfjsWorker] = await Promise.all([
     import('pdfjs-dist'),
     import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
   ]);
   pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker.default;
-  const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+  let pdf;
+  try {
+    pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+  } catch (error) {
+    if (isPdfPasswordError(error)) throw new PdfPasswordProtectedError();
+    throw error;
+  }
   const texts: string[] = [];
   const pages: Array<{ page: number; data_url: string }> = [];
   const pageCount = Math.min(pdf.numPages, 3);
@@ -1077,3 +1098,90 @@ export const disconnectEmail = (provider: EmailProvider) =>
   invokeEmailFunction<{ provider: EmailProvider; disconnected: boolean; revoked_at_provider: boolean }>({
     action: 'disconnect', provider,
   });
+
+// ---------------------------------------------------------------------------
+// Senhas de PDF por tipo de documento (regras puras em
+// src/documentPasswords.ts, trabalho pesado na edge function
+// document-passwords). O cliente nunca vê o valor: só rótulo +
+// "salva". O desbloqueio acontece no servidor e devolve só o
+// texto/imagens extraídos, no mesmo formato de preparePdfForAnalysis.
+// Sem migration/deploy, o estado volta "aguardando configuração".
+// ---------------------------------------------------------------------------
+
+export type DocumentPasswordEntry = {
+  id: string;
+  label: string;
+  saved: true;
+  created_at: string;
+  updated_at: string;
+};
+
+export type DocumentPasswordsStatus = {
+  configured: boolean;
+  migration_applied: boolean;
+  passwords: DocumentPasswordEntry[];
+};
+
+export class DocumentPasswordsFunctionError extends Error {
+  code: string;
+  constructor(message: string, code: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+async function invokeDocumentPasswordsFunction<T>(body: Record<string, unknown>): Promise<T> {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const { data, error } = await fluxSupabase.functions.invoke('document-passwords', { body });
+  if (error) {
+    const context = (error as { context?: Response }).context;
+    if (context) {
+      try {
+        const parsed = await context.clone().json() as { error?: string; code?: string };
+        if (parsed.error || parsed.code) {
+          throw new DocumentPasswordsFunctionError(
+            parsed.error || 'Não foi possível concluir a ação de senhas de documentos.',
+            parsed.code || 'document_passwords_failed',
+          );
+        }
+      } catch (parseError) {
+        if (parseError instanceof DocumentPasswordsFunctionError) throw parseError;
+      }
+      if (context.status === 404) {
+        throw new DocumentPasswordsFunctionError(
+          'A função de senhas de documentos ainda não foi publicada no Supabase.',
+          'function_not_deployed',
+        );
+      }
+    }
+    throw error;
+  }
+  return data as T;
+}
+
+export const listDocumentPasswords = () =>
+  invokeDocumentPasswordsFunction<DocumentPasswordsStatus>({ action: 'list' });
+
+export const saveDocumentPassword = (label: string, password: string) =>
+  invokeDocumentPasswordsFunction<{ password: DocumentPasswordEntry; replaced: boolean }>({
+    action: 'save', label, password,
+  });
+
+export const deleteDocumentPassword = (id: string) =>
+  invokeDocumentPasswordsFunction<{ deleted: boolean }>({ action: 'delete', id });
+
+/**
+ * Desbloqueia no servidor o PDF de um documento já salvo, tentando as
+ * senhas cadastradas (a do tipo correspondente primeiro). Devolve o
+ * mesmo PdfAnalysisInput da leitura local; se nenhuma senha abrir,
+ * lança DocumentPasswordsFunctionError com a mensagem honesta.
+ */
+export async function unlockDocumentPdf(documentId: string): Promise<PdfAnalysisInput> {
+  const result = await invokeDocumentPasswordsFunction<{
+    protected: boolean;
+    unlocked: boolean;
+    extracted_text: string;
+    page_images: Array<{ page: number; data_url: string }>;
+  }>({ action: 'unlock', document_id: documentId });
+  return { extracted_text: result.extracted_text, page_images: result.page_images };
+}

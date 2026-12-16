@@ -9,6 +9,7 @@ export type SettingsSectionKey =
   | 'categories'
   | 'recurring'
   | 'email'
+  | 'document-passwords'
   | 'backup'
   | 'install'
   | 'integrations';
@@ -63,6 +64,16 @@ export function emailSummary(
   return pendingReview > 0
     ? `${base} · ${plural(pendingReview, 'documento aguardando revisão', 'documentos aguardando revisão')}`
     : base;
+}
+
+/**
+ * Resumo da seção Senhas de documentos. Sem status consultado ainda,
+ * não inventa: "Consultando…". Nunca mostra valor de senha.
+ */
+export function documentPasswordsSummary(count: number | null): string {
+  if (count === null) return 'Consultando…';
+  if (count === 0) return 'Nenhuma senha salva ainda';
+  return plural(count, 'senha salva', 'senhas salvas');
 }
 
 /** Retorno do OAuth (?email_connected= / ?email_error=) abre direto o E-mail. */
