@@ -1,6 +1,6 @@
 # Progresso
 
-Atualizado em 15/12/2026.
+Atualizado em 16/12/2026.
 
 ## Estado atual (Fluxo)
 
@@ -151,7 +151,9 @@ para o projeto Free não ser pausado por inatividade.
    Supabase para ligar compra no cartão e pagamento de fatura —
    decisão e passo do dono, como nas migrations anteriores. (A de
    status/recorrências, `20261211140000`, foi aplicada em 11/12/2026.)
-2. Integração Gmail/Outlook para buscar documentos.
+2. Integração Gmail/Outlook para buscar documentos: código pronto em PR
+   (somente leitura; ver seção própria abaixo), aguardando configuração
+   do dono para ligar.
 3. Atualização do `pdfjs-dist` para a linha 6.x, com teste de documento real.
 4. O keep-alive reduz o risco de pausa do plano Free, sem garantia oficial;
    só o plano pago do Supabase garante não pausar.
@@ -319,3 +321,39 @@ para o projeto Free não ser pausado por inatividade.
   seletor e dentro do relatório, backup sem duplicar, decisões PWA,
   manifest/ícones reais, SW sem Supabase e sem skipWaiting
   automático, index.html pelo BASE_URL). Suíte total: 77 testes.
+
+
+## E-mail Gmail/Outlook (dezembro de 2026, aguardando configuração)
+
+- Configurações → **E-mail**: conectar Gmail (`gmail.readonly`) e/ou
+  Outlook (`Mail.Read` + `offline_access`), termos de busca editáveis,
+  janela de 7–90 dias (padrão 30) e **Buscar agora**. Até 50 mensagens
+  examinadas e 20 anexos PDF/imagem (≤10 MB) por rodada; dedupe por
+  provedor+mensagem+anexo e por conteúdo; e-mail sem anexo fora do
+  escopo. Somente leitura de verdade: nada apaga, marca lido ou altera
+  a caixa postal.
+- Anexo vai para o bucket privado dos uploads e o documento nasce
+  **pendente** em Documentos (mesmo fluxo de análise/revisão); nunca
+  vira lançamento sem confirmação. Contador de pendentes de e-mail no
+  próprio bloco, com atalho para Documentos.
+- Segurança: refresh token cifrado (AES-GCM) em `flux_email_tokens`,
+  tabela sem políticas para o cliente (só service role da edge
+  function `email-documents`); `flux_email_connections` vira a parte
+  segura (provedor, e-mail mascarado, status, última busca) com
+  leitura só do dono e escrita só do servidor. State anti-CSRF de uso
+  único (hash) + PKCE em `flux_email_oauth_states`, também sem
+  políticas. Client ID/secret só em secrets da função. Desconectar
+  apaga o token e revoga no Google (Microsoft: remoção manual do
+  consentimento, orientada na tela). Token expirado = "Precisa
+  reconectar". Backup nunca leva conexão/token nem ids da caixa postal.
+- Migration `20261216100000_flux_email_documentos.sql` no repo, **sem
+  aplicar**; edge function nova **sem deploy**; nenhum app OAuth ou
+  secret criado. Sem isso, a tela mostra "aguardando configuração" com
+  o que falta e a redirect URI exata. Passo a passo completo (Google
+  Cloud, Microsoft Entra, secrets, deploy, limites gratuitos e o
+  aviso de app não verificado — publicar o app para o refresh token
+  não expirar em 7 dias) em `docs/EMAIL_DOCUMENTOS.md`.
+- Busca automática não foi ligada: desenho futuro é um agendador
+  gratuito chamando a função 1x/dia com secret de cron, decisão do dono.
+- Lógica pura em `src/email.ts` com testes (`tests/email.test.mjs`);
+  `test:db` exige RLS/revokes da migration de e-mail.
