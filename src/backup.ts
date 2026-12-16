@@ -15,6 +15,9 @@ export type BackupAccount = {
 export type BackupCategory = {
   id?: string; name: string; kind: 'income' | 'expense'; parent_id?: string | null;
   slug?: string | null; color?: string | null; is_system?: boolean; sort_order?: number;
+  // Categoria arquivada (migration 20261215210000). Backup antigo não
+  // tem o campo e continua restaurável (entra ativa).
+  archived_at?: string | null;
 };
 export type BackupCreditCard = {
   id?: string; name: string; institution?: string | null; last_four?: string | null;
@@ -227,6 +230,12 @@ export type RestoreSummary = {
    * o backup ser restaurado de novo). Preenchido por quem grava.
    */
   transferFieldsDropped?: number;
+  /**
+   * Categorias arquivadas que entraram ativas porque a migration de
+   * categorias (archived_at) ainda não foi aplicada no banco.
+   * Preenchido por quem grava.
+   */
+  categoryArchiveDropped?: number;
 };
 
 export type RestorePlan = {
@@ -247,7 +256,10 @@ const norm = (value: unknown) => String(value ?? '').trim().toLowerCase();
 
 const accountKey = (row: BackupAccount) =>
   [norm(row.name), norm(row.institution), norm(row.account_type || 'checking')].join('|');
-const categoryKey = (row: BackupCategory) => [norm(row.name), row.kind].join('|');
+// Categoria deduplica por nome normalizado (sem acento/caixa) + tipo:
+// "Alimentação" no backup e "alimentacao" no banco são a mesma.
+const categoryKey = (row: BackupCategory) =>
+  [normalizeAlias(row.name ?? ''), row.kind].join('|');
 const cardKey = (row: BackupCreditCard) =>
   [norm(row.name), norm(row.institution), norm(row.last_four)].join('|');
 

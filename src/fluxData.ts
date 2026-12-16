@@ -20,7 +20,7 @@ import { invoiceCycleForDate, validDay } from './cartao';
 
 export type FluxTransaction = { id?: string; user_id: string; account_id?: string | null; category_id?: string | null; kind: 'income' | 'expense' | 'transfer'; description: string; amount_cents: number; occurred_on: string; source?: 'manual' | 'ofx' | 'csv' | 'email' | 'document' | 'recurring'; external_key?: string | null; notes?: string | null; status?: 'paid' | 'pending' | 'ignored' | string | null; credit_card_id?: string | null; installment_group_id?: string | null; installment_number?: number | null; installment_count?: number | null; invoice_cycle?: string | null; is_invoice_payment?: boolean | null; transfer_group_id?: string | null; transfer_leg?: 'out' | 'in' | string | null; transfer_counterpart_account_id?: string | null };
 export type FluxAccount = { id?: string; user_id: string; name: string; institution?: string | null; pix_key?: string | null; account_type?: 'checking' | 'savings' | 'wallet' | 'cash' | 'other'; opening_balance_cents?: number; active?: boolean };
-export type FluxCategory = { id?: string; user_id: string; name: string; kind: 'income' | 'expense'; parent_id?: string | null; slug?: string | null; color?: string | null; is_system?: boolean; sort_order?: number };
+export type FluxCategory = { id?: string; user_id: string; name: string; kind: 'income' | 'expense'; parent_id?: string | null; slug?: string | null; color?: string | null; is_system?: boolean; sort_order?: number; archived_at?: string | null };
 export type FluxCreditCard = { id?: string; user_id: string; name: string; institution?: string | null; last_four?: string | null; limit_cents?: number; closing_day?: number | null; due_day?: number | null; active?: boolean };
 export type FluxRecurring = { id?: string; user_id: string; account_id?: string | null; category_id?: string | null; kind: 'income' | 'expense'; description: string; amount_cents: number; frequency?: 'monthly' | 'yearly'; day_of_month?: number | null; next_due_on: string; variable_amount?: boolean; active?: boolean; notes?: string | null };
 export type FluxDocument = { id?: string; user_id: string; source: 'upload' | 'gmail' | 'outlook'; file_name: string; mime_type?: string | null; storage_path?: string | null; sender?: string | null; subject?: string | null; received_at?: string | null; document_type?: 'bill' | 'invoice' | 'statement' | 'receipt' | 'proof' | 'unknown'; credit_card_id?: string | null; account_id?: string | null; category_id?: string | null; subcategory_id?: string | null; institution?: string | null; document_month?: string | null; period_start?: string | null; period_end?: string | null; upload_fingerprint?: string | null; amount_cents?: number | null; due_on?: string | null; status?: 'pending' | 'review' | 'linked' | 'ignored' | 'error'; drive_sync_status?: string | null; drive_sync_error?: string | null; drive_file_id?: string | null; extracted_data?: Record<string, unknown> };
@@ -81,6 +81,113 @@ export async function saveCategory(category: FluxCategory) {
   if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
   const { data, error } = await fluxSupabase.from('flux_categories').upsert(category, { onConflict: 'user_id,name,kind' }).select().single();
   if (error) throw error; return data;
+}
+
+// ---------------------------------------------------------------------------
+// Categorias próprias (regras puras em src/categorias.ts). Criar,
+// renomear, cor, trocar tipo sem uso e excluir sem uso usam colunas que
+// já existem. Arquivar depende da migration 20261215210000
+// (archived_at): sem ela, checkCategoryArchiveSchema avisa e a tela
+// desativa só o arquivar — nunca finge que arquivou.
+// ---------------------------------------------------------------------------
+
+/** Sonda barata: a coluna archived_at já existe neste banco? */
+export async function checkCategoryArchiveSchema(userId: string): Promise<boolean> {
+  if (!fluxSupabase) return false;
+  const probe = await fluxSupabase
+    .from('flux_categories')
+    .select('archived_at')
+    .eq('user_id', userId)
+    .limit(1);
+  if (!probe.error) return true;
+  if (isSchemaMissingError(probe.error)) return false;
+  throw probe.error;
+}
+
+export async function createCategory(category: FluxCategory) {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const { data, error } = await fluxSupabase
+    .from('flux_categories')
+    .insert({ ...category, is_system: false })
+    .select()
+    .single();
+  if (error) {
+    if ((error as { code?: string }).code === '23505') {
+      throw new Error('Já existe uma categoria com esse nome e tipo.');
+    }
+    throw error;
+  }
+  return data as FluxCategory;
+}
+
+export async function updateCategory(
+  categoryId: string,
+  userId: string,
+  patch: Partial<Pick<FluxCategory, 'name' | 'kind' | 'parent_id' | 'slug' | 'color' | 'archived_at'>>,
+) {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const { data, error } = await fluxSupabase
+    .from('flux_categories')
+    .update(patch)
+    .eq('id', categoryId)
+    .eq('user_id', userId)
+    .select()
+    .single();
+  if (error) {
+    if (isSchemaMissingError(error) && 'archived_at' in patch) {
+      throw new Error('Falta aplicar a migration de categorias (20261215210000) no Supabase para arquivar. Nada foi alterado.');
+    }
+    if ((error as { code?: string }).code === '23505') {
+      throw new Error('Já existe uma categoria com esse nome e tipo.');
+    }
+    throw error;
+  }
+  return data as FluxCategory;
+}
+
+export async function deleteCategory(categoryId: string, userId: string) {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const { error } = await fluxSupabase
+    .from('flux_categories')
+    .delete()
+    .eq('id', categoryId)
+    .eq('user_id', userId);
+  if (error) throw error;
+}
+
+/**
+ * Uso real no banco (a tela não carrega ocorrência descartada nem
+ * documento): conferência definitiva antes de excluir ou trocar o
+ * tipo. Só contagens, sem conteúdo.
+ */
+export async function countCategoryUsage(categoryId: string, userId: string) {
+  if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
+  const client = fluxSupabase;
+  const count = async (table: string, column: string) => {
+    const { count: total, error } = await client
+      .from(table)
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', userId)
+      .eq(column, categoryId);
+    if (error) throw error;
+    return total ?? 0;
+  };
+  const [transactions, recurring, documentsCategory, documentsSubcategory, children] =
+    await Promise.all([
+      count('flux_transactions', 'category_id'),
+      count('flux_recurring_transactions', 'category_id'),
+      count('flux_documents', 'category_id'),
+      count('flux_documents', 'subcategory_id'),
+      count('flux_categories', 'parent_id'),
+    ]);
+  const documents = documentsCategory + documentsSubcategory;
+  return {
+    transactions,
+    recurring,
+    documents,
+    children,
+    total: transactions + recurring + documents + children,
+  };
 }
 export async function saveAccount(account: FluxAccount) {
   if (!fluxSupabase) throw new Error('Supabase ainda não está configurado.');
@@ -359,6 +466,15 @@ export async function restoreBackup(userId: string, backup: FluxoBackup): Promis
       insertedSoFar += 1;
     }
     // Categorias: raízes primeiro, depois filhas (parent_id remapeado).
+    // Arquivada só viaja se a migration de categorias existir; sem
+    // ela, entra ativa e o resumo conta quantas (nada some).
+    const hasArchived = plan.categoriesToInsert.some((row) => row.archived_at);
+    const categoryArchiveReady = !hasArchived
+      || await checkCategoryArchiveSchema(userId);
+    if (!categoryArchiveReady) {
+      plan.summary.categoryArchiveDropped =
+        plan.categoriesToInsert.filter((row) => row.archived_at).length;
+    }
     const pendingCategories = [...plan.categoriesToInsert];
     for (let pass = 0; pass < 3 && pendingCategories.length; pass += 1) {
       const ready = pendingCategories.filter(
@@ -370,6 +486,8 @@ export async function restoreBackup(userId: string, backup: FluxoBackup): Promis
           parent_id: remap(categoryIdMap, row.parent_id),
           slug: row.slug ?? null, color: row.color ?? null,
           is_system: row.is_system ?? false, sort_order: row.sort_order ?? 0,
+          ...(categoryArchiveReady && row.archived_at
+            ? { archived_at: row.archived_at } : {}),
         }).select().single();
         if (error) throw error;
         if (row.id) categoryIdMap.set(row.id, (data as FluxCategory).id!);
